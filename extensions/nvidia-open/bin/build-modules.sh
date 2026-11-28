@@ -4,7 +4,7 @@ umask 077
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-[[ $# -eq 3 ]] || die "Usage: bash $0 OPEN_SOURCE_ARCHIVE KERNEL_DEVEL_RPM SCRATCH_DIRECTORY"
+[[ $# -eq 3 || $# -eq 4 ]] || die "Usage: bash $0 OPEN_SOURCE_ARCHIVE KERNEL_DEVEL_RPM SCRATCH_DIRECTORY [KERNEL_RELEASE]"
 [[ $EUID -ne 0 && $(uname -m) == x86_64 ]] ||
     die "Build as an unprivileged user on x86_64"
 [[ -f $1 && -f $2 ]] || die "Expected existing source and kernel-devel files"
@@ -14,9 +14,9 @@ if ! scratch=$(realpath -e -- "$3") ||
 fi
 
 version=620.70.06
-kernel=7.3.4-300.fc45.x86_64
+kernel=${4-7.3.4-300.fc45.x86_64}
 source_sha=bc9fa156dcdc5e0ed19c3c9ea70cfe2b8c9a0fdc415426af1ba5c3a1f9a7238d
-rpm_sha=15fee909a66e996421444d42fff9a1a1555fc6689abdb45f01fe72d65dc8f59e
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 job=$(mktemp -d -- "$scratch/nvidia-modules.XXXXXXXX")
 complete=0
 cleanup() {
@@ -37,8 +37,8 @@ cp -- "$2" "$work/kernel-devel.rpm"
 cd -- "$work"
 printf '%s  source.tar.gz\n' "$source_sha" | sha256sum --status -c - ||
     die "source SHA-256 mismatch"
-printf '%s  kernel-devel.rpm\n' "$rpm_sha" | sha256sum --status -c - ||
-    die "kernel-devel SHA-256 mismatch"
+python3 "$script_dir/kernel-pin.py" "$kernel" "$work/kernel-devel.rpm" ||
+    die "kernel target or kernel-devel pin refused"
 for tool in gcc g++ make rpm2cpio cpio tar modinfo; do
     command -v "$tool" >/dev/null || die "Missing module build tool: $tool"
 done
