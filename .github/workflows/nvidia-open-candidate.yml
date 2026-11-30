@@ -2,6 +2,12 @@ name: Verify pinned NVIDIA recipes
 
 on:
   workflow_dispatch:
+    inputs:
+      vendor_integrity_only:
+        description: Run only the pinned vendor launcher integrity check
+        type: boolean
+        default: false
+        required: false
 
 permissions: {}
 
@@ -18,4 +24,6 @@ jobs:
           persist-credentials: false
       - name: Verify pinned NVIDIA recipes
         shell: bash
+        env:
+          NVIDIA_VENDOR_INTEGRITY_ONLY: ${{ inputs.vendor_integrity_only }}
         run: bash extensions/nvidia-open/bin/ci-verify-recipes.sh

@@ -18,12 +18,17 @@ class HostedWorkflowTests(unittest.TestCase):
         self.workflow = yaml.load(self.source, Loader=yaml.BaseLoader)
         self.job = self.workflow["jobs"]["build"]
 
-    def test_only_manual_canonical_main_without_inputs_or_repository_variables(self):
-        self.assertEqual(self.workflow["on"], {"workflow_dispatch": ""})
+    def test_only_manual_canonical_main_with_one_opt_in_and_no_repository_variables(self):
+        self.assertEqual(self.workflow["on"], {"workflow_dispatch": {"inputs": {
+            "vendor_integrity_only": {
+                "description": "Run only the pinned vendor launcher integrity check",
+                "type": "boolean", "default": "false", "required": "false",
+            },
+        }}})
         self.assertEqual(
             self.job["if"], "github.repository_id == '1474434141' && github.ref == 'refs/heads/main'"
         )
-        self.assertNotRegex(self.source, r"\b(?:inputs|vars)\.")
+        self.assertNotRegex(self.source, r"\bvars\.")
 
     def test_only_read_scope_and_pinned_nonpersistent_checkout(self):
         self.assertEqual(set(self.workflow), {"name", "on", "permissions", "jobs"})
@@ -40,8 +45,13 @@ class HostedWorkflowTests(unittest.TestCase):
         self.assertEqual(actions[0]["with"], {"persist-credentials": "false"})
 
     def test_only_local_recipe_verification_no_export_or_secret_channels(self):
-        commands = [step["run"] for step in self.job["steps"] if "run" in step]
-        self.assertEqual(commands, ["bash extensions/nvidia-open/bin/ci-verify-recipes.sh"])
+        run_steps = [step for step in self.job["steps"] if "run" in step]
+        self.assertEqual(run_steps, [{
+            "name": "Verify pinned NVIDIA recipes",
+            "shell": "bash",
+            "env": {"NVIDIA_VENDOR_INTEGRITY_ONLY": "${{ inputs.vendor_integrity_only }}"},
+            "run": "bash extensions/nvidia-open/bin/ci-verify-recipes.sh",
+        }])
         self.assertNotRegex(self.source, r"(?i)\b(?:secrets\.|id-token|upload-artifact|download-artifact)\b")
         helper = (BIN / "ci-verify-recipes.sh").read_text()
         self.assertNotRegex(
@@ -53,8 +63,8 @@ class HostedWorkflowTests(unittest.TestCase):
         self.assertIn("--security-opt no-new-privileges", helper)
         self.assertIn("> /dev/null 2>&1", helper)
         self.assertIn("trap cleanup EXIT", helper)
-        for command in commands:
-            subprocess.run(["bash", "-n"], input=command, text=True, check=True)
+        for step in run_steps:
+            subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
 
     def test_container_script_shell_syntax(self):
         helper = (BIN / "ci-verify-recipes.sh").read_text()

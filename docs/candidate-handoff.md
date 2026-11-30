@@ -31,8 +31,8 @@ admission boundary without adopting the NVIDIA early-boot archive.
 ## Hosted NVIDIA recipe verification
 
 `nvidia-open-candidate.yml` defines a build-and-verify job, not an admission
-producer. It has no dispatch inputs or repository variable configuration. It
-runs only on a manual dispatch of canonical `main`, with the fixed recipe pin
+producer. It has no repository variable configuration. It runs only on a
+manual dispatch of canonical `main`, with the fixed recipe pin
 `7.3.6-300.fc45.x86_64`. That pin is not evidence of support for an `images`
 target. The workflow does not construct a target identity or emit an admission
 archive. The interface for an authenticated, immutable `images` target is
@@ -66,6 +66,14 @@ Extraction diagnostics distinguish setup before the command, a zero status
 followed by a failed marker write, and selected nonzero statuses. A `124`
 status is consistent with GNU `timeout` expiring, but the installer can also
 return `124` itself. None of these labels proves the cause.
+
+Set `vendor_integrity_only` to opt into a standalone `--check` run. The job
+still verifies all pinned inputs and prepares the same sandbox, but it runs
+only the launcher check on the read-only vendor input. The default still
+runs both recipes. `--check` evaluates CRC even where extraction can skip
+it, and success does not establish that optional MD5 ran. A reported status
+`2` is consistent with a launcher checksum mismatch, not proof of the
+historical failure. Other failures remain unclassified.
 
 The existing packaging checks still verify the vendor `LICENSE`. This job
 does not collect or independently hash a complete set of original notices
