@@ -10,6 +10,8 @@ set -euo pipefail
 phase=44
 report_phase_status=0
 stop_after_extraction=0
+launcher_tmp_in_work=${NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK:-0}
+unset NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK
 if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
     report_phase_status=1
     stop_after_extraction=${NVIDIA_RECIPE_STOP_AFTER_EXTRACTION:-0}
@@ -100,7 +102,28 @@ rm -rf "$FILES_DIR"
 phase=46
 if (
     cd "$WORK/vendor" && {
-        timeout "$EXTRACT_TIMEOUT" sh "$RUN" --extract-only --target files || {
+        launcher_tmp=
+        if [[ $launcher_tmp_in_work == 1 ]]; then
+            # The launcher directly executes a temp file; hosted /tmp can deny execution.
+            if ! launcher_tmp=$(umask 077; mktemp -d -- "$PWD/.launcher-tmp.XXXXXXXX"); then
+                if (( report_phase_status )); then exit 50; fi
+                exit 1
+            fi
+            cleanup_launcher_tmp() {
+                local status=$?
+                if ! rm -rf -- "$launcher_tmp" 2>/dev/null && (( status == 0 )); then
+                    die "could not remove launcher scratch"
+                fi
+            }
+            trap cleanup_launcher_tmp EXIT
+        fi
+        run_launcher() {
+            if [[ -n $launcher_tmp ]]; then
+                local -x TMPDIR=$launcher_tmp
+            fi
+            timeout "$EXTRACT_TIMEOUT" sh "$RUN" --extract-only --target files
+        }
+        run_launcher || {
             status=$?
             if (( report_phase_status )); then
                 case $status in

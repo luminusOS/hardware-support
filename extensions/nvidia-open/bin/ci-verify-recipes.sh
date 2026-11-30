@@ -131,7 +131,8 @@ run_offline() {
         fi
         if [[ $3 != normal ]]; then export NVIDIA_RECIPE_STOP_AFTER_EXTRACTION=1; fi
         phase=43
-        if NVIDIA_RECIPE_PHASE_STATUS=1 bash /recipe/bin/build-candidate.sh \
+        if NVIDIA_RECIPE_PHASE_STATUS=1 NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK=1 \
+            bash /recipe/bin/build-candidate.sh \
             /inputs/NVIDIA-Linux-x86_64-620.70.06.run /work/vendor; then
             if [[ $3 != normal ]]; then phase=60; exit 60; fi
             exit 0

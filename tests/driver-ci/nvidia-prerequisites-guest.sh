@@ -3,16 +3,26 @@ umask 077
 export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 exec 2>/dev/null
 
-probe_empty_file() {
-    if ! probe=$(mktemp "$1/empty.XXXXXXXX") || [ ! -f "$probe" ] || [ -s "$probe" ] ||
+probe_empty_file() (
+    if ! probe=$(mktemp "$1/empty.XXXXXXXX") || [ -L "$probe" ] || [ ! -f "$probe" ] ||
+        [ -s "$probe" ] || ! { exec 3<"$probe"; } ||
         ! chmod +x "$probe" >/dev/null; then
         printf '%s\n' 'create/chmod failed'
-    elif "$probe" >/dev/null; then
-        printf '%s\n' pass
-    else
-        printf '%s\n' 'direct-exec failed'
+        return
     fi
-}
+    "$probe" >/dev/null 3<&-
+    status=$?
+    if [ -L "$probe" ] || [ ! -f "$probe" ] || [ -s "$probe" ] ||
+        ! [ "$probe" -ef /proc/self/fd/3 ]; then
+        printf '%s\n' 'direct-exec failed'
+        return
+    fi
+    case $status in
+        0) printf '%s\n' pass ;;
+        126) printf '%s\n' 'direct-exec returned 126' ;;
+        *) printf '%s\n' 'direct-exec failed' ;;
+    esac
+)
 
 probe_empty_file /tmp
 if mkdir -m 700 /work/exec-probe >/dev/null; then

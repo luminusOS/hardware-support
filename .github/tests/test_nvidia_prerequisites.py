@@ -110,10 +110,19 @@ class NvidiaPrerequisiteTests(unittest.TestCase):
                                'exec /usr/bin/mktemp "$@"'),
                     "chmod": ('[[ -f $2 && ! -s $2 ]] || exit 1; '
                               'if [[ $2 == */exec-probe/* ]]; then '
-                              '[[ -O ${2%/*} && $(/usr/bin/stat -c %a "${2%/*}") == 700 ]] || exit 1; fi; '
+                              '[[ -O ${2%/*} && $(/usr/bin/stat -c %a "${2%/*}") == 700 ]] || exit 1; '
+                              '[[ $FAULT != work-deny ]] || exit 0; fi; '
                               'echo "chmod raw fixture"; echo "chmod raw fixture" >&2; '
                               'if [[ $* == *guest-tmp* ]]; then '
-                              'case $FAULT in deny) exit 0;; chmod) exit 1;; esac; fi; '
+                              'case $FAULT in '
+                              'deny) exit 0;; chmod) exit 1;; '
+                              'disappeared) /usr/bin/rm -- "$2"; exit $?;; '
+                              'replaced) /usr/bin/mv -- "$2" "$2.old" && : > "$2"; exit $?;; '
+                              'symlink) /usr/bin/mv -- "$2" "$2.old" && /usr/bin/ln -s "$2.old" "$2"; exit $?;; '
+                              'missing-interpreter) printf "#!/nonexistent-fixture-interpreter\\n" > "$2";; '
+                              'nonempty) printf ":\\n" > "$2";; '
+                              'other-status) printf "exit 7\\n" > "$2";; '
+                              'esac; fi; '
                               'exec /usr/bin/chmod "$@"'),
                     "rm": 'exec /usr/bin/rm "$@"',
                 }.get(name, "exit 0")
@@ -154,15 +163,22 @@ class NvidiaPrerequisiteTests(unittest.TestCase):
         for fault, status, tmp in (
             ("pass", 0, "pass"),
             ("container-removed", 0, "pass"),
-            ("deny", 1, "direct-exec failed"),
+            ("deny", 0, "direct-exec returned 126"),
+            ("disappeared", 1, "direct-exec failed"),
+            ("replaced", 1, "direct-exec failed"),
+            ("symlink", 1, "direct-exec failed"),
+            ("missing-interpreter", 1, "direct-exec failed"),
+            ("nonempty", 1, "direct-exec failed"),
+            ("other-status", 1, "direct-exec failed"),
             ("create", 1, "create/chmod failed"),
             ("chmod", 1, "create/chmod failed"),
             ("missing", 1, "pass"),
             ("work-dir", 1, "pass"),
+            ("work-deny", 1, "pass"),
         ):
             with self.subTest(fault=fault):
                 result = self.run_probe(fault)
-                work = "create/chmod failed" if fault == "work-dir" else "pass"
+                work = {"work-dir": "create/chmod failed", "work-deny": "direct-exec returned 126"}.get(fault, "pass")
                 expected = [f"/tmp empty-file probe: {tmp}", f"/work empty-file probe: {work}"]
                 expected += [
                     f"{name}: {'missing' if fault == 'missing' and name == 'zstd' else 'present'}"
