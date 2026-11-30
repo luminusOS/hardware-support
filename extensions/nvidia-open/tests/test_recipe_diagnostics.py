@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -29,6 +31,9 @@ case "$1" in
         while [[ $1 != bash ]]; do shift; done
         script=${5//\\/work/$work}
         script=${script//\\/recipe/$FIXTURE_RECIPE}
+        if [[ -n ${FIXTURE_INPUTS:-} ]]; then
+            script=${script//\\/inputs/$FIXTURE_INPUTS}
+        fi
         bash "$2" "$3" "$4" "$script" "$6" "$7"
         ;;
     image) [[ $FAULT != cleanup ]] ;;
@@ -75,7 +80,7 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
         path.write_text(content)
         path.chmod(0o700)
 
-    def run_fixture(self, fault):
+    def run_fixture(self, fault, inputs=""):
         result = subprocess.run(
             ["bash", self.wrapper],
             env=os.environ | {
@@ -83,6 +88,7 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
                 "RUNNER_TEMP": str(self.runner),
                 "FIXTURE_RECIPE": str(self.recipe),
                 "FIXTURE_PRIVATE": PRIVATE,
+                "FIXTURE_INPUTS": str(inputs),
                 "FAULT": fault,
             },
             capture_output=True, text=True, check=False, timeout=10,
@@ -97,7 +103,7 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
             ("inventory", "toolchain inventory"),
             ("module", "module build"),
             ("checksum", "module checksum"),
-            ("vendor", "vendor packaging"),
+            ("vendor", "vendor packaging: no trustworthy subphase reported"),
             ("startup", "Docker startup or invocation; no trustworthy phase reported"),
             ("killed", "no trustworthy phase reported"),
             ("client-killed", "no trustworthy phase reported"),
@@ -121,3 +127,89 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
         result = self.run_fixture("cleanup")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, "Verification image cleanup: not confirmed\n")
+
+    def install_vendor_fixture(self, fault):
+        inputs = self.root / "inputs"
+        inputs.mkdir(exist_ok=True)
+        for name in ("build-candidate.sh", "package-nvidia.sh", "stage.py", "linkcheck.py"):
+            shutil.copyfile(ENTRY.parent / name, self.recipe / "bin" / name)
+        archive = inputs / "NVIDIA-Linux-x86_64-620.70.06.run"
+        archive.write_text("""\
+set -eu
+printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+[ "$FAULT" != extract ] || exit 49
+mkdir -p "$3/kernel-open/nvidia" "$3/kernel-open/common/inc"
+printf '%s\\n' '-DNV_VERSION_STRING=\\"620.70.06\\"' > "$3/kernel-open/Kbuild"
+printf '%s\\n' 'fixture' '620.70.06' > "$3/.manifest"
+[ "$FAULT" != payload ] || printf '%s\\n' "$FIXTURE_PRIVATE" > "$3/.manifest"
+printf '%s\\n' '#define NV_FIRMWARE_FOR_NAME(name)  "nvidia/" NV_VERSION_STRING "/" name ".bin"' \
+    > "$3/kernel-open/nvidia/nv.c"
+printf '%s\\n' 'NV_FIRMWARE_DECLARE_GSP("gsp_ga10x")' 'NV_FIRMWARE_DECLARE_GSP("ucodes_ga10x")' \
+    'NV_FIRMWARE_CHIP_FAMILY_GA10X: return "ga10x"' > "$3/kernel-open/common/inc/nv-firmware.h"
+printf '%s\\n' "$FIXTURE_PRIVATE" > "$3/LICENSE"
+""")
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest = {
+            "driver_version": "620.70.06",
+            "vendor_archive": {
+                "url": "https://invalid.test/",
+                "sha256": "0" * 64 if fault == "pin" else sha,
+                "size_bytes": archive.stat().st_size,
+                "license_sha256": hashlib.sha256((PRIVATE + "\n").encode()).hexdigest(),
+            },
+            "reproducible_tar": {"mtime_epoch": 0},
+            "system_allows": [],
+            "loader_conflicts": [],
+            "packages": [
+                {"name": name, "version": "620.70.06", "files": [{"archive": "LICENSE", "install": "LICENSE"}]}
+                for name in ("nvidia-runtime", "nvidia-firmware-ga10x")
+            ],
+        }
+        manifest_path = self.recipe / "manifests/nvidia-620.70.06.json"
+        manifest_path.parent.mkdir(exist_ok=True)
+        manifest_path.write_text(json.dumps(manifest))
+        self.write_executable(self.binaries / "sha256sum", """\
+#!/usr/bin/env bash
+if [[ $1 == --check ]]; then exit 0; fi
+if [[ $* == '-c SHA256SUMS' && $FAULT == final ]]; then
+    printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+    exit 46
+fi
+exec /usr/bin/sha256sum "$@"
+""")
+        self.write_executable(self.binaries / "gzip", """\
+#!/usr/bin/env bash
+if [[ $FAULT == archive ]]; then
+    printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+    exit 49
+fi
+exec /usr/bin/gzip "$@"
+""")
+        if fault == "preconditions":
+            archive.unlink()
+        if fault == "unknown":
+            (self.recipe / "bin/build-candidate.sh").unlink()
+        return inputs
+
+    @unittest.skipIf(os.geteuid() == 0, "real vendor wrappers require non-root")
+    def test_real_vendor_wrappers_emit_only_allowlisted_status(self):
+        for fault, phase in (
+            ("none", None),
+            ("preconditions", "vendor packaging: preconditions"),
+            ("pin", "vendor packaging: pinned inputs"),
+            ("extract", "vendor packaging: extraction"),
+            ("payload", "vendor packaging: payload validation and staging"),
+            ("archive", "vendor packaging: archive creation"),
+            ("final", "vendor packaging: final verification and move"),
+            ("unknown", "vendor packaging: no trustworthy subphase reported"),
+        ):
+            with self.subTest(fault=fault):
+                result = self.run_fixture(fault, self.install_vendor_fixture(fault))
+                if phase is None:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stderr, "")
+                    self.assertTrue(result.stdout.endswith("Offline recipe verification: passed\n"))
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn("Offline recipe verification: passed", result.stdout)
+                    self.assertEqual(result.stderr, f"Offline recipe verification: failed ({phase})\n")

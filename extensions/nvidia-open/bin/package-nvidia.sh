@@ -7,6 +7,18 @@
 # /tmp/opencode/...); refuses other locations unless --allow-any-workdir.
 set -euo pipefail
 
+phase=44
+if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
+    phase_failure() {
+        local status=$?
+        if (( status != 0 && status != 130 && status != 143 )); then
+            exit "$phase"
+        fi
+    }
+    trap phase_failure EXIT
+    unset NVIDIA_RECIPE_PHASE_STATUS
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFEST="${HERE}/../manifests/nvidia-620.70.06.json"
 WORK="/tmp/opencode/nvidia-packaging"
@@ -54,6 +66,7 @@ RUN="${WORK}/vendor/NVIDIA-Linux-x86_64-${VERSION}.run"
 FILES_DIR="${WORK}/vendor/files"
 EXTRACT_DIRTY="${WORK}/vendor/.extracted-from"
 
+phase=45
 step "1/6 verify vendor archive before extraction"
 if [[ ! -f "$RUN" ]]; then
   if [[ -n "$RUN_CACHE" && -f "$RUN_CACHE" ]]; then
@@ -73,6 +86,7 @@ printf '%s\n' "${PIN_SHA}  ${RUN}" | sha256sum --status -c - ||
 [[ "$(stat -c %s "$RUN")" == "$SIZE" ]] || die "vendor archive size mismatch"
 echo "pinned SHA verified for $(basename "$RUN") (${SIZE} bytes)"
 
+phase=46
 step "2/6 extract-only, always fresh (never --install, never as root)"
 # A cached extraction cannot authenticate files replaced after the fact, so the
 # tree is always rebuilt from the just-verified archive. EXTRACT_DIRTY records
@@ -82,6 +96,7 @@ rm -rf "$FILES_DIR"
 ( cd "$WORK/vendor" && timeout "$EXTRACT_TIMEOUT" sh "$RUN" --extract-only --target files >/dev/null )
 echo "$PIN_SHA" > "$EXTRACT_DIRTY"
 
+phase=47
 step "3/6 version pairing + firmware path assertions from archive sources"
 # NV_VERSION_STRING is injected at module compile time (Kbuild), not a header.
 grep -qF -- "-DNV_VERSION_STRING=\\\"${VERSION}\\\"" "$FILES_DIR/kernel-open/Kbuild" ||
@@ -120,6 +135,7 @@ step "5/6 link-safe + registration + audit checks"
 "$PY" "${HERE}/linkcheck.py" --manifest "$MANIFEST" --pkg nvidia-firmware-ga10x \
   --root "${WORK}/stage/nvidia-firmware-ga10x-${VERSION}"
 
+phase=48
 step "6/6 reproducible tarballs"
 for pkgdir in "${WORK}/stage/"*; do
   name="$(basename "$pkgdir")"

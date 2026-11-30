@@ -57,6 +57,11 @@ module checksum, or vendor packaging without logging recipe output. Docker
 startup or interruption may leave no trustworthy phase. Phase labels are
 diagnostic hints, not authenticated proof.
 
+Vendor packaging failures can report preconditions, pinned inputs, extraction,
+payload validation and staging, archive creation, or final verification and
+move. If no recognized subphase is available, the log reports that instead.
+The hosted wrapper still suppresses subcommand output.
+
 The existing packaging checks still verify the vendor `LICENSE`. This job
 does not collect or independently hash a complete set of original notices
 (including the acknowledgement, GPU-list license and module `COPYING`).
