@@ -77,6 +77,7 @@ for location in /tmp /work; do
     case ${lines[index]} in
         pass) ;;
         'create/chmod failed'|'direct-exec failed') probe_failed=1 ;;
+        'direct-exec returned 126') if [[ $location == /work ]]; then probe_failed=1; fi ;;
         *) exit 1 ;;
     esac
     findings+=("$location empty-file probe: ${lines[index]}")

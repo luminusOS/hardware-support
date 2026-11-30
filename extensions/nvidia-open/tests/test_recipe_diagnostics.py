@@ -118,6 +118,7 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
             "FIXTURE_PRIVATE": PRIVATE,
             "FIXTURE_INPUTS": str(inputs),
             "FIXTURE_TRACE": str(self.root / "comparison-trace"),
+            "TMPDIR": str(self.root),
             "FAULT": fault,
         }
         env.pop("NVIDIA_VENDOR_INTEGRITY_ONLY", None)
@@ -268,7 +269,20 @@ set -eu
 printf '%s\\n' "$FIXTURE_PRIVATE" >&2
 [ "$#" -eq 3 ] && [ "$1" = --extract-only ] && [ "$2" = --target ] && [ "$3" = files ] || exit 126
 [ -z "${NVIDIA_RECIPE_STOP_AFTER_EXTRACTION+x}" ] || exit 126
+[ -z "${NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK+x}" ] || exit 126
 case "$FAULT" in
+    launcher-tmp-ok|launcher-tmp-fail)
+        case ${TMPDIR:-/tmp} in "$PWD"/.launcher-tmp.*) ;; *) exit 1 ;; esac
+        [ -d "$TMPDIR" ] && [ ! -L "$TMPDIR" ] &&
+            [ "$(stat -c '%u:%a' "$TMPDIR")" = "$(id -u):700" ] || exit 1
+        probe=$(mktemp "$TMPDIR/empty.XXXXXXXX")
+        chmod +x "$probe"
+        "$probe"
+        if [ "$FAULT" = launcher-tmp-fail ]; then exit 19; fi
+        ;;
+    launcher-tmp-standalone)
+        [ "${TMPDIR:-}" = "$FIXTURE_CALLER_TMPDIR" ] || exit 1
+        ;;
     compare-with-fails) [ ! -f ../../../../modules/module-marker ] || exit 19; mkdir files; exit 0 ;;
     compare-without-fails) [ -f ../../../../modules/module-marker ] || exit 19; mkdir files; exit 0 ;;
     compare-*) mkdir files; exit 0 ;;
@@ -323,6 +337,7 @@ if [[ $FAULT == archive ]]; then
     printf '%s\\n' "$FIXTURE_PRIVATE" >&2
     exit 49
 fi
+if [[ -n ${FIXTURE_CALLER_TMPDIR:-} && $TMPDIR != "$FIXTURE_CALLER_TMPDIR" ]]; then exit 49; fi
 exec /usr/bin/gzip "$@"
 """)
         self.write_executable(self.binaries / "rm", """\
@@ -402,3 +417,44 @@ exec /usr/bin/timeout "$@"
                 self.assertEqual(result.returncode, status)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(list(scratch.iterdir()), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "real vendor wrappers require non-root")
+    def test_hosted_extraction_directly_executes_empty_file_in_launcher_scratch(self):
+        fault = "launcher-tmp-ok"
+        result = self.run_fixture(fault, self.install_vendor_fixture(fault))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.endswith("Offline recipe verification: passed\n"))
+
+    def test_packager_cleans_launcher_scratch_and_preserves_standalone_tmpdir(self):
+        caller_tmp = self.root / "caller-tmp"
+        caller_tmp.mkdir()
+        env = os.environ | {
+            "PATH": f"{self.binaries}:{os.environ['PATH']}",
+            "FIXTURE_PRIVATE": PRIVATE,
+            "FIXTURE_CALLER_TMPDIR": str(caller_tmp),
+            "TMPDIR": str(caller_tmp),
+            "SKIP_DOWNLOAD": "1",
+        }
+        env.pop("NVIDIA_RECIPE_PHASE_STATUS", None)
+        env.pop("NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK", None)
+        for fault, status, opt_in in (
+            ("launcher-tmp-ok", 0, True),
+            ("launcher-tmp-fail", 19, True),
+            ("launcher-tmp-standalone", 0, False),
+        ):
+            with self.subTest(fault=fault):
+                inputs = self.install_vendor_fixture(fault)
+                work = self.root / fault
+                selected_env = env | {"FAULT": fault}
+                if opt_in:
+                    selected_env["NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK"] = "1"
+                result = subprocess.run(
+                    ["bash", self.recipe / "bin/package-nvidia.sh", "--allow-any-workdir",
+                     "--workdir", work, "--run-cache", next(inputs.glob("*.run"))],
+                    env=selected_env, capture_output=True, text=True, check=False, timeout=10,
+                )
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(list((work / "vendor").glob(".launcher-tmp.*")), [])
+                self.assertEqual((work / "vendor/.extracted-from").exists(), status == 0)
+                self.assertEqual((work / "out/SHA256SUMS").exists(), status == 0)
+                self.assertEqual(list(caller_tmp.iterdir()), [])
