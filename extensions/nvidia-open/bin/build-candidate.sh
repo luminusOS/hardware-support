@@ -50,6 +50,9 @@ trap 'exit 143' TERM
 work="$job/work"
 if SKIP_DOWNLOAD=1 bash "$here/package-nvidia.sh" \
     --allow-any-workdir --workdir "$work" --run-cache "$archive" >&2; then
+    if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 && ${NVIDIA_RECIPE_STOP_AFTER_EXTRACTION:-0} == 1 ]]; then
+        exit 0
+    fi
     phase=49
 else
     status=$?

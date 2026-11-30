@@ -18,10 +18,14 @@ class HostedWorkflowTests(unittest.TestCase):
         self.workflow = yaml.load(self.source, Loader=yaml.BaseLoader)
         self.job = self.workflow["jobs"]["build"]
 
-    def test_only_manual_canonical_main_with_one_opt_in_and_no_repository_variables(self):
+    def test_only_manual_canonical_main_with_opt_ins_and_no_repository_variables(self):
         self.assertEqual(self.workflow["on"], {"workflow_dispatch": {"inputs": {
             "vendor_integrity_only": {
                 "description": "Run only the pinned vendor launcher integrity check",
+                "type": "boolean", "default": "false", "required": "false",
+            },
+            "compare_extraction": {
+                "description": "Compare extraction with and without the preceding module build",
                 "type": "boolean", "default": "false", "required": "false",
             },
         }}})
@@ -49,7 +53,10 @@ class HostedWorkflowTests(unittest.TestCase):
         self.assertEqual(run_steps, [{
             "name": "Verify pinned NVIDIA recipes",
             "shell": "bash",
-            "env": {"NVIDIA_VENDOR_INTEGRITY_ONLY": "${{ inputs.vendor_integrity_only }}"},
+            "env": {
+                "NVIDIA_VENDOR_INTEGRITY_ONLY": "${{ inputs.vendor_integrity_only }}",
+                "NVIDIA_COMPARE_EXTRACTION": "${{ inputs.compare_extraction }}",
+            },
             "run": "bash extensions/nvidia-open/bin/ci-verify-recipes.sh",
         }])
         self.assertNotRegex(self.source, r"(?i)\b(?:secrets\.|id-token|upload-artifact|download-artifact)\b")

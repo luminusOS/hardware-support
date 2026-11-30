@@ -8,6 +8,11 @@ on:
         type: boolean
         default: false
         required: false
+      compare_extraction:
+        description: Compare extraction with and without the preceding module build
+        type: boolean
+        default: false
+        required: false
 
 permissions: {}
 
@@ -26,4 +31,5 @@ jobs:
         shell: bash
         env:
           NVIDIA_VENDOR_INTEGRITY_ONLY: ${{ inputs.vendor_integrity_only }}
+          NVIDIA_COMPARE_EXTRACTION: ${{ inputs.compare_extraction }}
         run: bash extensions/nvidia-open/bin/ci-verify-recipes.sh

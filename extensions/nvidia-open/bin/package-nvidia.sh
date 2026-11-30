@@ -9,8 +9,10 @@ set -euo pipefail
 
 phase=44
 report_phase_status=0
+stop_after_extraction=0
 if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
     report_phase_status=1
+    stop_after_extraction=${NVIDIA_RECIPE_STOP_AFTER_EXTRACTION:-0}
     phase_failure() {
         local status=$?
         if (( status != 0 && status != 130 && status != 143 )); then
@@ -18,7 +20,7 @@ if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
         fi
     }
     trap phase_failure EXIT
-    unset NVIDIA_RECIPE_PHASE_STATUS
+    unset NVIDIA_RECIPE_PHASE_STATUS NVIDIA_RECIPE_STOP_AFTER_EXTRACTION
 fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -127,6 +129,9 @@ else
     exit "$status"
 fi
 echo "$PIN_SHA" > "$EXTRACT_DIRTY"
+if [[ $stop_after_extraction == 1 ]]; then
+    exit 0
+fi
 
 phase=47
 step "3/6 version pairing + firmware path assertions from archive sources"
