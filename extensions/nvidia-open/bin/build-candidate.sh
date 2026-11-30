@@ -54,7 +54,7 @@ if SKIP_DOWNLOAD=1 bash "$here/package-nvidia.sh" \
 else
     status=$?
     case $status in
-        44|45|46|47|48) phase=$status ;;
+        44|45|46|47|48|50|51|52|53|54|55|56) phase=$status ;;
         *) phase=43 ;;
     esac
     exit "$status"

@@ -8,7 +8,9 @@
 set -euo pipefail
 
 phase=44
+report_phase_status=0
 if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
+    report_phase_status=1
     phase_failure() {
         local status=$?
         if (( status != 0 && status != 130 && status != 143 )); then
@@ -86,14 +88,44 @@ printf '%s\n' "${PIN_SHA}  ${RUN}" | sha256sum --status -c - ||
 [[ "$(stat -c %s "$RUN")" == "$SIZE" ]] || die "vendor archive size mismatch"
 echo "pinned SHA verified for $(basename "$RUN") (${SIZE} bytes)"
 
-phase=46
+phase=50
 step "2/6 extract-only, always fresh (never --install, never as root)"
 # A cached extraction cannot authenticate files replaced after the fact, so the
 # tree is always rebuilt from the just-verified archive. EXTRACT_DIRTY records
 # the archive hash that produced the current files/ for audit only.
 rm -f "$EXTRACT_DIRTY"
 rm -rf "$FILES_DIR"
-( cd "$WORK/vendor" && timeout "$EXTRACT_TIMEOUT" sh "$RUN" --extract-only --target files >/dev/null )
+phase=46
+if (
+    cd "$WORK/vendor" && {
+        timeout "$EXTRACT_TIMEOUT" sh "$RUN" --extract-only --target files || {
+            status=$?
+            if (( report_phase_status )); then
+                case $status in
+                    124) exit 52 ;;
+                    125) exit 53 ;;
+                    126) exit 54 ;;
+                    127) exit 55 ;;
+                    130|143) ;;
+                    *) exit 56 ;;
+                esac
+            fi
+            exit "$status"
+        }
+    } >/dev/null || {
+        status=$?
+        if (( report_phase_status )); then exit 50; fi
+        exit "$status"
+    }
+); then
+    phase=51
+else
+    status=$?
+    case $status in
+        50|52|53|54|55|56) phase=$status ;;
+    esac
+    exit "$status"
+fi
 echo "$PIN_SHA" > "$EXTRACT_DIRTY"
 
 phase=47
