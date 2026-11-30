@@ -82,8 +82,16 @@ run_offline() {
         phase=42
         (cd -- "$modules" && sha256sum --check --strict SHA256SUMS)
         phase=43
-        bash /recipe/bin/build-candidate.sh \
-            /inputs/NVIDIA-Linux-x86_64-620.70.06.run /work/vendor
+        if NVIDIA_RECIPE_PHASE_STATUS=1 bash /recipe/bin/build-candidate.sh \
+            /inputs/NVIDIA-Linux-x86_64-620.70.06.run /work/vendor; then
+            exit 0
+        else
+            status=$?
+            case $status in
+                44|45|46|47|48|49) phase=$status ;;
+            esac
+            exit "$status"
+        fi
     ' verify "$kernel"
 }
 
@@ -95,7 +103,13 @@ else
         40) phase_label='toolchain inventory' ;;
         41) phase_label='module build' ;;
         42) phase_label='module checksum' ;;
-        43) phase_label='vendor packaging' ;;
+        43) phase_label='vendor packaging: no trustworthy subphase reported' ;;
+        44) phase_label='vendor packaging: preconditions' ;;
+        45) phase_label='vendor packaging: pinned inputs' ;;
+        46) phase_label='vendor packaging: extraction' ;;
+        47) phase_label='vendor packaging: payload validation and staging' ;;
+        48) phase_label='vendor packaging: archive creation' ;;
+        49) phase_label='vendor packaging: final verification and move' ;;
         125|126|127) phase_label='Docker startup or invocation; no trustworthy phase reported' ;;
         *) phase_label='no trustworthy phase reported' ;;
     esac

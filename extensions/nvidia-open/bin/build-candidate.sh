@@ -2,6 +2,26 @@
 set -euo pipefail
 umask 077
 
+job=
+complete=0
+phase=44
+cleanup() {
+    local status=$?
+    if [[ -n $job ]]; then
+        if (( complete )); then
+            rm -rf -- "$job/work"
+        else
+            rm -rf -- "$job"
+        fi
+    fi
+    if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]] && (( status != 0 && status != 130 && status != 143 )); then
+        exit "$phase"
+    fi
+}
+if [[ ${NVIDIA_RECIPE_PHASE_STATUS:-} == 1 ]]; then
+    trap cleanup EXIT
+fi
+
 if [[ $# -ne 2 ]]; then
     printf 'Usage: bash %s VENDOR_ARCHIVE SCRATCH_DIRECTORY\n' "$0" >&2
     exit 2
@@ -23,21 +43,22 @@ fi
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 job=$(mktemp -d -- "$scratch/nvidia-open.XXXXXXXX")
-complete=0
-cleanup() {
-    if (( complete )); then
-        rm -rf -- "$job/work"
-    else
-        rm -rf -- "$job"
-    fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 work="$job/work"
-SKIP_DOWNLOAD=1 bash "$here/package-nvidia.sh" \
-    --allow-any-workdir --workdir "$work" --run-cache "$archive" >&2
+if SKIP_DOWNLOAD=1 bash "$here/package-nvidia.sh" \
+    --allow-any-workdir --workdir "$work" --run-cache "$archive" >&2; then
+    phase=49
+else
+    status=$?
+    case $status in
+        44|45|46|47|48) phase=$status ;;
+        *) phase=43 ;;
+    esac
+    exit "$status"
+fi
 (
     cd -- "$work/out"
     sha256sum -c SHA256SUMS
