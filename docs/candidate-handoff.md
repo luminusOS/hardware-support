@@ -52,6 +52,11 @@ in a network-disabled container. The job logs only check status and removes
 its private recipe outputs, hashes and toolchain inventory on exit. No
 artifact, cache of driver bytes, relay or R2 write is configured.
 
+On failure, a fixed status can point to toolchain inventory, module build,
+module checksum, or vendor packaging without logging recipe output. Docker
+startup or interruption may leave no trustworthy phase. Phase labels are
+diagnostic hints, not authenticated proof.
+
 The existing packaging checks still verify the vendor `LICENSE`. This job
 does not collect or independently hash a complete set of original notices
 (including the acknowledgement, GPU-list license and module `COPYING`).

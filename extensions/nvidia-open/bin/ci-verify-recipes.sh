@@ -5,13 +5,19 @@ umask 077
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 scratch=$(mktemp -d -- "${RUNNER_TEMP:?}/nvidia-recipe.XXXXXXXX")
 tag="luminus-nvidia-verify:${scratch##*.}"
+image_ready=0
 
 cleanup() {
-    local status=$?
-    if [[ -s $scratch/container-id ]]; then
-        docker rm -f "$(cat "$scratch/container-id")" > /dev/null 2>&1 || true
+    local status=$? cid=
+    if [[ -f $scratch/container-id && ! -L $scratch/container-id ]]; then
+        IFS= read -r -n 65 cid < "$scratch/container-id" || true
+        if [[ ! $cid =~ ^[0-9a-f]{64}$ ]] || ! docker rm -f "$cid" > /dev/null 2>&1; then
+            printf '%s\n' 'Verification container cleanup: not confirmed (may already be removed)' >&2
+        fi
     fi
-    docker image rm -f "$tag" > /dev/null 2>&1 || true
+    if ! docker image rm -f "$tag" > /dev/null 2>&1 && (( image_ready )); then
+        printf '%s\n' 'Verification image cleanup: not confirmed' >&2
+    fi
     if ! rm -rf -- "$scratch" > /dev/null 2>&1; then
         printf '%s\n' 'Could not remove verification scratch.' >&2
         exit 1
@@ -43,8 +49,9 @@ RUN dnf -y --setopt=install_weak_deps=False install gcc gcc-c++ make binutils rp
     tar gzip bc flex bison perl-interpreter elfutils-libelf-devel openssl-devel \
     diffutils findutils python3 dwarves && dnf clean all
 DOCKERFILE
+image_ready=1
 
-check 'Offline recipe verification' \
+run_offline() {
     docker run --rm --platform linux/amd64 --network none --log-driver none \
     --cap-drop ALL --security-opt no-new-privileges --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --env HOME=/tmp \
@@ -55,15 +62,43 @@ check 'Offline recipe verification' \
     "$tag" bash -euo pipefail -c '
         umask 077
         export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+        phase=40
+        phase_failure() {
+            local status=$?
+            if (( status != 0 )); then
+                exit "$phase"
+            fi
+        }
+        trap phase_failure EXIT
         rpm -qa --qf "%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n" |
             sort > /work/toolchain-rpms.txt
         gcc --version > /work/toolchain-gcc.txt
         g++ --version > /work/toolchain-gxx.txt
+        phase=41
         mkdir /work/modules /work/vendor
         modules=$(bash /recipe/bin/build-modules.sh \
             /inputs/open-gpu-kernel-modules-620.70.06.tar.gz \
             "/inputs/kernel-devel-$1.rpm" /work/modules "$1")
+        phase=42
         (cd -- "$modules" && sha256sum --check --strict SHA256SUMS)
+        phase=43
         bash /recipe/bin/build-candidate.sh \
             /inputs/NVIDIA-Linux-x86_64-620.70.06.run /work/vendor
     ' verify "$kernel"
+}
+
+if run_offline > /dev/null 2>&1; then
+    printf '%s\n' 'Offline recipe verification: passed'
+else
+    # Docker exit codes are diagnostic hints, not evidence of guest provenance.
+    case $? in
+        40) phase_label='toolchain inventory' ;;
+        41) phase_label='module build' ;;
+        42) phase_label='module checksum' ;;
+        43) phase_label='vendor packaging' ;;
+        125|126|127) phase_label='Docker startup or invocation; no trustworthy phase reported' ;;
+        *) phase_label='no trustworthy phase reported' ;;
+    esac
+    printf 'Offline recipe verification: failed (%s)\n' "$phase_label" >&2
+    exit 1
+fi
