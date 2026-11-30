@@ -2,6 +2,12 @@
 set -euo pipefail
 umask 077
 
+integrity_only=${NVIDIA_VENDOR_INTEGRITY_ONLY-false}
+case $integrity_only in
+    true|false) ;;
+    *) printf '%s\n' 'Vendor integrity selection: invalid' >&2; exit 1 ;;
+esac
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 scratch=$(mktemp -d -- "${RUNNER_TEMP:?}/nvidia-recipe.XXXXXXXX")
 tag="luminus-nvidia-verify:${scratch##*.}"
@@ -62,6 +68,17 @@ run_offline() {
     "$tag" bash -euo pipefail -c '
         umask 077
         export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+        if [[ $2 == true ]]; then
+            cd /work
+            status=0
+            timeout "${EXTRACT_TIMEOUT:-420}" sh /inputs/NVIDIA-Linux-x86_64-620.70.06.run --check ||
+                status=$?
+            case $status in
+                0) exit 0 ;;
+                2) exit 57 ;;
+                *) exit 1 ;;
+            esac
+        fi
         phase=40
         phase_failure() {
             local status=$?
@@ -92,14 +109,25 @@ run_offline() {
             esac
             exit "$status"
         fi
-    ' verify "$kernel"
+    ' verify "$kernel" "$integrity_only"
 }
 
-if run_offline > /dev/null 2>&1; then
+status=0
+run_offline > /dev/null 2>&1 || status=$?
+if [[ $integrity_only == true ]]; then
+    case $status in
+        0) printf '%s\n' 'Vendor integrity check: passed (optional MD5 may not have run)'; exit 0 ;;
+        57) printf '%s\n' 'Vendor integrity check: failed (launcher reported status 2)' >&2 ;;
+        *) printf '%s\n' 'Vendor integrity check: failed (other or unknown failure)' >&2 ;;
+    esac
+    exit 1
+fi
+
+if (( status == 0 )); then
     printf '%s\n' 'Offline recipe verification: passed'
 else
     # Docker exit codes are diagnostic hints, not evidence of guest provenance.
-    case $? in
+    case $status in
         40) phase_label='toolchain inventory' ;;
         41) phase_label='module build' ;;
         42) phase_label='module checksum' ;;

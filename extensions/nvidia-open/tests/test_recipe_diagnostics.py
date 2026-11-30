@@ -14,11 +14,12 @@ DOCKER = """\
 set -eu
 printf '%s\\n' "$FIXTURE_PRIVATE" >&2
 case "$1" in
-    build) cat >/dev/null ;;
+    build) cat >/dev/null; [[ $FAULT != toolchain ]] ;;
     run)
         printf '%s\\n' "$FIXTURE_PRIVATE"
         case "$FAULT" in
             startup) exit 125 ;;
+            docker-2) exit 2 ;;
             killed) exit 137 ;;
             client-killed) kill -KILL "$$" ;;
         esac
@@ -27,14 +28,16 @@ case "$1" in
                 work=${arg#type=bind,src=}
                 work=${work%,dst=/work}
             fi
+            if [[ $arg == type=bind,src=*,dst=/inputs,readonly ]]; then
+                pinned_inputs=${arg#type=bind,src=}
+                pinned_inputs=${pinned_inputs%,dst=/inputs,readonly}
+            fi
         done
         while [[ $1 != bash ]]; do shift; done
         script=${5//\\/work/$work}
         script=${script//\\/recipe/$FIXTURE_RECIPE}
-        if [[ -n ${FIXTURE_INPUTS:-} ]]; then
-            script=${script//\\/inputs/$FIXTURE_INPUTS}
-        fi
-        bash "$2" "$3" "$4" "$script" "$6" "$7"
+        script=${script//\\/inputs/${FIXTURE_INPUTS:-$pinned_inputs}}
+        bash "$2" "$3" "$4" "$script" "${@:6}"
         ;;
     image) [[ $FAULT != cleanup ]] ;;
     *) exit 99 ;;
@@ -80,17 +83,21 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
         path.write_text(content)
         path.chmod(0o700)
 
-    def run_fixture(self, fault, inputs=""):
+    def run_fixture(self, fault, inputs="", mode=None):
+        env = os.environ | {
+            "PATH": f"{self.binaries}:{os.environ['PATH']}",
+            "RUNNER_TEMP": str(self.runner),
+            "FIXTURE_RECIPE": str(self.recipe),
+            "FIXTURE_PRIVATE": PRIVATE,
+            "FIXTURE_INPUTS": str(inputs),
+            "FAULT": fault,
+        }
+        env.pop("NVIDIA_VENDOR_INTEGRITY_ONLY", None)
+        if mode is not None:
+            env["NVIDIA_VENDOR_INTEGRITY_ONLY"] = mode
         result = subprocess.run(
             ["bash", self.wrapper],
-            env=os.environ | {
-                "PATH": f"{self.binaries}:{os.environ['PATH']}",
-                "RUNNER_TEMP": str(self.runner),
-                "FIXTURE_RECIPE": str(self.recipe),
-                "FIXTURE_PRIVATE": PRIVATE,
-                "FIXTURE_INPUTS": str(inputs),
-                "FAULT": fault,
-            },
+            env=env,
             capture_output=True, text=True, check=False, timeout=10,
         )
         self.assertEqual(list(self.runner.iterdir()), [])
@@ -115,13 +122,57 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
                 self.assertEqual(result.stderr, f"Offline recipe verification: failed ({phase})\n")
 
     def test_recipe_success_emits_only_fixed_status(self):
-        result = self.run_fixture("none")
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(
-            result.stdout, "Input verification: passed\nFedora toolchain setup: passed\n"
-                           "Offline recipe verification: passed\n"
+        for mode in (None, "false"):
+            with self.subTest(mode=mode):
+                result = self.run_fixture("none", mode=mode)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(
+                    result.stdout, "Input verification: passed\nFedora toolchain setup: passed\n"
+                                   "Offline recipe verification: passed\n"
+                )
+
+    def test_integrity_only_checks_the_staged_input_and_reports_fixed_status(self):
+        launcher = """\
+printf '%s\\n' "$FIXTURE_PRIVATE"
+printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+[ "$#" -eq 1 ] && [ "$1" = --check ] || exit 99
+exit "$FAULT"
+"""
+        (self.recipe / "bin/ci-fetch.py").write_text(
+            "import os, sys\nfrom pathlib import Path\n"
+            "if sys.argv[1] == '--kernel':\n    print('fixture')\n"
+            "elif os.environ['FAULT'] == 'input':\n    sys.exit(1)\n"
+            "else:\n"
+            f"    (Path(sys.argv[1]) / 'NVIDIA-Linux-x86_64-620.70.06.run').write_text({launcher!r})\n"
         )
+        for name in ("rpm", "gcc", "g++"):
+            self.write_executable(self.binaries / name, "#!/usr/bin/env bash\nexit 99\n")
+        (self.recipe / "bin/build-modules.sh").write_text("exit 99\n")
+        (self.recipe / "bin/build-candidate.sh").write_text("exit 99\n")
+        prepared = "Input verification: passed\nFedora toolchain setup: passed\n"
+        passed = "Vendor integrity check: passed (optional MD5 may not have run)\n"
+        mismatch = "Vendor integrity check: failed (launcher reported status 2)\n"
+        unknown = "Vendor integrity check: failed (other or unknown failure)\n"
+        for fault, code, stdout, stderr in (
+            ("0", 0, prepared + passed, ""),
+            ("2", 1, prepared, mismatch),
+            ("19", 1, prepared, unknown),
+            ("57", 1, prepared, unknown),
+            ("124", 1, prepared, unknown),
+            ("startup", 1, prepared, unknown),
+            ("docker-2", 1, prepared, unknown),
+            ("input", 1, "", "Input verification: failed\n"),
+            ("toolchain", 1, "Input verification: passed\n", "Fedora toolchain setup: failed\n"),
+        ):
+            with self.subTest(fault=fault):
+                result = self.run_fixture(fault, mode="true")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (code, stdout, stderr))
+
+    def test_invalid_integrity_selection_fails_before_preparation(self):
+        result = self.run_fixture("none", mode=PRIVATE)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "Vendor integrity selection: invalid\n"))
 
     def test_image_cleanup_failure_is_reported_without_raw_output(self):
         result = self.run_fixture("cleanup")
