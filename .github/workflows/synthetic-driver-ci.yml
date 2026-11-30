@@ -28,3 +28,19 @@ jobs:
           python3 -m unittest discover -s extensions/nvidia-open/tests
       - name: Test synthetic build and handoff
         run: python3 -m unittest discover -s tests/driver-ci -v
+
+  sandbox-proof:
+    if: github.repository == 'luminusOS/hardware-support' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify synthetic sandbox and teardown
+        run: |
+          docker version --format '{{.Server.Version}}'
+          bash -n tests/driver-ci/sandbox_fixture.sh
+          python3 tests/driver-ci/verify_sandbox.py --pull-hosted
