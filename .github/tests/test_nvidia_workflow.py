@@ -1,0 +1,67 @@
+import hashlib
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/nvidia-open-candidate.yml"
+BIN = ROOT / "extensions/nvidia-open/bin"
+VENDOR_MANIFEST = BIN.parent / "manifests/nvidia-620.70.06.json"
+
+
+class HostedWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.source = WORKFLOW.read_text()
+        self.workflow = yaml.load(self.source, Loader=yaml.BaseLoader)
+        self.job = self.workflow["jobs"]["build"]
+
+    def test_only_manual_canonical_main_without_inputs_or_repository_variables(self):
+        self.assertEqual(self.workflow["on"], {"workflow_dispatch": ""})
+        self.assertEqual(
+            self.job["if"], "github.repository_id == '1474434141' && github.ref == 'refs/heads/main'"
+        )
+        self.assertNotRegex(self.source, r"\b(?:inputs|vars)\.")
+
+    def test_only_read_scope_and_pinned_nonpersistent_checkout(self):
+        self.assertEqual(set(self.workflow), {"name", "on", "permissions", "jobs"})
+        self.assertEqual(set(self.workflow["jobs"]), {"build"})
+        self.assertEqual(set(self.job), {"if", "runs-on", "timeout-minutes", "permissions", "steps"})
+        self.assertEqual(self.workflow["permissions"], {})
+        self.assertEqual(self.job["permissions"], {"contents": "read"})
+        self.assertEqual(self.job["runs-on"], "ubuntu-24.04")
+        self.assertGreater(int(self.job["timeout-minutes"]), 0)
+        steps = self.job["steps"]
+        actions = [step for step in steps if "uses" in step]
+        self.assertEqual(len(actions), 1)
+        self.assertRegex(actions[0]["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertEqual(actions[0]["with"], {"persist-credentials": "false"})
+
+    def test_only_local_recipe_verification_no_export_or_secret_channels(self):
+        commands = [step["run"] for step in self.job["steps"] if "run" in step]
+        self.assertEqual(commands, ["bash extensions/nvidia-open/bin/ci-verify-recipes.sh"])
+        self.assertNotRegex(self.source, r"(?i)\b(?:secrets\.|id-token|upload-artifact|download-artifact)\b")
+        helper = (BIN / "ci-verify-recipes.sh").read_text()
+        self.assertNotRegex(
+            helper, r"GITHUB_(?:OUTPUT|ENV|STEP_SUMMARY)|ACTIONS_ID_TOKEN|"
+                    r"assemble-local-candidate|pack-local-candidate|candidate\.tar|\bpush\b"
+        )
+        self.assertRegex(helper, r"docker run .*--network none")
+        self.assertIn('--user "$(id -u):$(id -g)"', helper)
+        self.assertIn("--security-opt no-new-privileges", helper)
+        self.assertIn("> /dev/null 2>&1", helper)
+        self.assertIn("trap cleanup EXIT", helper)
+        for command in commands:
+            subprocess.run(["bash", "-n"], input=command, text=True, check=True)
+
+    def test_container_script_shell_syntax(self):
+        helper = (BIN / "ci-verify-recipes.sh").read_text()
+        command = re.search(r"bash -euo pipefail -c '([^']*)' verify", helper)
+        self.assertIsNotNone(command)
+        subprocess.run(["bash", "-n"], input=command[1], text=True, check=True)
+
+    def test_vendor_packaging_manifest_bytes_unchanged(self):
+        self.assertEqual(hashlib.sha256(VENDOR_MANIFEST.read_bytes()).hexdigest(),
+                         "06f38eb787878477e03493853fc27ecf42058e233a3d7ae3e429afd200f3bee0")
