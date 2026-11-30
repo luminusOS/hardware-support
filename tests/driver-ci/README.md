@@ -1,5 +1,13 @@
 # Synthetic sandbox proof
 
+The separate `decoder-probe` PR job recreates the NVIDIA toolchain recipe
+with the same sandbox options. It is not a replay of a historical image.
+If `zstd` is unavailable on `PATH`, the probe tries to execute an inert
+binary copied into `${TMPDIR:-/tmp}`. If access is denied, it compares the
+same image with `zstd` explicitly installed before the container starts.
+The comparison uses no NVIDIA inputs and does not change recipe verification.
+Its result cannot establish the cause of an earlier extraction failure.
+
 On pull requests to canonical `main`, `sandbox-proof` runs on the hosted
 Ubuntu 24.04 x86-64 runner. It pulls the Fedora 45 amd64 manifest pinned in
 `verify_sandbox.py` from Quay before container creation. Container creation
