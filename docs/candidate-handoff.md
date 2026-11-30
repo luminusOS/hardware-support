@@ -29,3 +29,31 @@ producer to `images`.
 
 The MacBook Bluetooth recipe is future work. It can use this provenance and
 admission boundary without adopting the NVIDIA early-boot archive.
+
+## Synthetic driver CI
+
+To replay the source-only CI pilot from the repository root, run:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/driver-ci -v
+```
+
+The test-only fixture lives outside `extensions/`. The reproducibility test
+compiles and packs two copies in separate Python processes with different
+temporary paths, source mtimes, and hash seeds. It compares the archive bytes
+and SHA-256 for the same Python toolchain, not across Python versions.
+
+Before any simulated write, intake checks the receipt's run, attempt, archive
+SHA-256, and size. It accepts only a canonical USTAR with two regular members
+and checks the embedded identity against the expected driver, upstream and
+its version, package revision, pinned source SHA-256, and exact target
+(image digest, kernel, architecture, and kernel-devel identity). The run and
+attempt live only in the receipt so artifact bytes stay identical across retries.
+
+Intake writes both objects to an in-memory stand-in for R2 and reads them
+back before inserting the catalog entry. An identical retry can finish after
+a partial write; a conflict never replaces existing bytes. A failed write,
+readback, or catalog conflict can leave unlisted fixture objects.
+
+This test does not authenticate a producer, use R2 or a live catalog, build
+NVIDIA or Workstation binaries, or publish anything.
