@@ -23,7 +23,10 @@ case "$1" in
             killed) exit 137 ;;
             client-killed) kill -KILL "$$" ;;
         esac
-        for arg in "$@"; do
+        cidfile=
+        while [[ $1 != bash ]]; do
+            arg=$1
+            if [[ $arg == --cidfile ]]; then shift; cidfile=$1; fi
             if [[ $arg == type=bind,src=*,dst=/work ]]; then
                 work=${arg#type=bind,src=}
                 work=${work%,dst=/work}
@@ -32,14 +35,38 @@ case "$1" in
                 pinned_inputs=${arg#type=bind,src=}
                 pinned_inputs=${pinned_inputs%,dst=/inputs,readonly}
             fi
+            shift
         done
-        while [[ $1 != bash ]]; do shift; done
+        if [[ ${9:-normal} != normal ]]; then
+            printf '%s\\n' "$9" >> "$FIXTURE_TRACE"
+            [[ -z $(ls -A -- "$work") && ! -e $cidfile ]] || exit 99
+            if [[ $FAULT == compare-no-cid ]]; then exit 60; fi
+            if [[ $9 == with-module ]]; then
+                printf '%064d\\n' 1 > "$cidfile"
+            else
+                printf '%064d\\n' 2 > "$cidfile"
+            fi
+        fi
         script=${5//\\/work/$work}
         script=${script//\\/recipe/$FIXTURE_RECIPE}
         script=${script//\\/inputs/${FIXTURE_INPUTS:-$pinned_inputs}}
         bash "$2" "$3" "$4" "$script" "${@:6}"
         ;;
-    image) [[ $FAULT != cleanup ]] ;;
+    image)
+        if [[ $2 == inspect ]]; then
+            printf 'sha256:%064d\\n' 1
+        else
+            [[ $FAULT != cleanup && $FAULT != compare-image-cleanup ]]
+        fi
+        ;;
+    container)
+        [[ $2 == ls ]] || exit 99
+        case "$FAULT" in
+            compare-remnant) printf '%064d\\n' 1 ;;
+            compare-daemon) exit 1 ;;
+        esac
+        ;;
+    rm) exit 0 ;;
     *) exit 99 ;;
 esac
 """
@@ -83,18 +110,22 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
         path.write_text(content)
         path.chmod(0o700)
 
-    def run_fixture(self, fault, inputs="", mode=None):
+    def run_fixture(self, fault, inputs="", mode=None, compare=None):
         env = os.environ | {
             "PATH": f"{self.binaries}:{os.environ['PATH']}",
             "RUNNER_TEMP": str(self.runner),
             "FIXTURE_RECIPE": str(self.recipe),
             "FIXTURE_PRIVATE": PRIVATE,
             "FIXTURE_INPUTS": str(inputs),
+            "FIXTURE_TRACE": str(self.root / "comparison-trace"),
             "FAULT": fault,
         }
         env.pop("NVIDIA_VENDOR_INTEGRITY_ONLY", None)
+        env.pop("NVIDIA_COMPARE_EXTRACTION", None)
         if mode is not None:
             env["NVIDIA_VENDOR_INTEGRITY_ONLY"] = mode
+        if compare is not None:
+            env["NVIDIA_COMPARE_EXTRACTION"] = compare
         result = subprocess.run(
             ["bash", self.wrapper],
             env=env,
@@ -174,6 +205,53 @@ exit "$FAULT"
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (1, "", "Vendor integrity selection: invalid\n"))
 
+    def test_comparison_and_integrity_modes_cannot_combine(self):
+        result = self.run_fixture("none", mode="true", compare="true")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "Extraction comparison selection: invalid\n"))
+
+    @unittest.skipIf(os.geteuid() == 0, "real vendor wrappers require non-root")
+    def test_comparison_uses_real_extraction_wrappers_and_fails_closed(self):
+        (self.recipe / "bin/build-modules.sh").write_text("""\
+set -eu
+[[ $FAULT != compare-module ]] || exit 19
+printf '%s\\n' "$FIXTURE_PRIVATE" > "$3/module-marker"
+printf '%s\\n' "$3"
+""")
+        passed = "extraction passed"
+        failed = "extraction command returned nonzero"
+        for fault, code, with_module, without_module in (
+            ("compare-pass", 0, passed, passed),
+            ("compare-with-fails", 1, failed, passed),
+            ("compare-without-fails", 1, passed, failed),
+            ("extract", 1, failed, failed),
+            ("extract-124", 1, "extraction command returned 124", "extraction command returned 124"),
+            ("compare-module", 1, None, None),
+            ("compare-checksum", 1, None, None),
+            ("extract-127", 1, None, None),
+            ("pin", 1, None, None),
+            ("compare-no-cid", 1, None, None),
+            ("compare-remnant", 1, None, None),
+            ("compare-daemon", 1, None, None),
+            ("compare-image-cleanup", 1, None, None),
+        ):
+            with self.subTest(fault=fault):
+                trace = self.root / "comparison-trace"
+                trace.unlink(missing_ok=True)
+                result = self.run_fixture(fault, self.install_vendor_fixture(fault), compare="true")
+                self.assertEqual(result.returncode, code)
+                if with_module is None:
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("Extraction comparison: inconclusive\n", result.stderr)
+                else:
+                    self.assertEqual(result.stdout, f"With module build: {with_module}\n"
+                                                   f"Without module build: {without_module}\n")
+                    self.assertEqual(result.stderr, "")
+                arms = ["with-module"]
+                if with_module is not None or fault == "compare-image-cleanup":
+                    arms.append("without-module")
+                self.assertEqual(trace.read_text().splitlines(), arms)
+
     def test_image_cleanup_failure_is_reported_without_raw_output(self):
         result = self.run_fixture("cleanup")
         self.assertEqual(result.returncode, 0)
@@ -188,7 +266,12 @@ exit "$FAULT"
         archive.write_text("""\
 set -eu
 printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+[ "$#" -eq 3 ] && [ "$1" = --extract-only ] && [ "$2" = --target ] && [ "$3" = files ] || exit 126
+[ -z "${NVIDIA_RECIPE_STOP_AFTER_EXTRACTION+x}" ] || exit 126
 case "$FAULT" in
+    compare-with-fails) [ ! -f ../../../../modules/module-marker ] || exit 19; mkdir files; exit 0 ;;
+    compare-without-fails) [ -f ../../../../modules/module-marker ] || exit 19; mkdir files; exit 0 ;;
+    compare-*) mkdir files; exit 0 ;;
     extract) exit 19 ;;
     extract-timeout) sleep 5 ;;
     extract-124) exit 124 ;;
@@ -227,7 +310,7 @@ printf '%s\\n' "$FIXTURE_PRIVATE" > "$3/LICENSE"
         manifest_path.write_text(json.dumps(manifest))
         self.write_executable(self.binaries / "sha256sum", """\
 #!/usr/bin/env bash
-if [[ $1 == --check ]]; then exit 0; fi
+if [[ $1 == --check ]]; then [[ $FAULT != compare-checksum && -f module-marker || $FAULT != compare-* ]]; exit $?; fi
 if [[ $* == '-c SHA256SUMS' && $FAULT == final ]]; then
     printf '%s\\n' "$FIXTURE_PRIVATE" >&2
     exit 46

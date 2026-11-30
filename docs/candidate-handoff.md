@@ -75,6 +75,20 @@ it, and success does not establish that optional MD5 ran. A reported status
 `2` is consistent with a launcher checksum mismatch, not proof of the
 historical failure. Other failures remain unclassified.
 
+Set `compare_extraction` instead of `vendor_integrity_only` for one paired
+trial. The first container builds modules and verifies its `SHA256SUMS`;
+the second skips that stage. Both use the same image and input pins and
+stop after the normal extraction step, before payload checks or packaging.
+The wrapper confirms container removal and discards the entire work tree
+between arms. A setup, parity, or cleanup failure makes the trial
+inconclusive. It does not measure capacity or reset host caches.
+
+If only the with-module arm fails, the preceding module stage is a factor
+to reproduce, not evidence of a capacity cause. If both fail, retained
+module state was not required in this trial. If both pass, the failure did
+not reproduce. A failure only in the without-module arm does not support
+the module-state hypothesis.
+
 The existing packaging checks still verify the vendor `LICENSE`. This job
 does not collect or independently hash a complete set of original notices
 (including the acknowledgement, GPU-list license and module `COPYING`).
