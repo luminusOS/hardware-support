@@ -88,7 +88,7 @@ run_offline() {
         else
             status=$?
             case $status in
-                44|45|46|47|48|49) phase=$status ;;
+                44|45|46|47|48|49|50|51|52|53|54|55|56) phase=$status ;;
             esac
             exit "$status"
         fi
@@ -106,10 +106,17 @@ else
         43) phase_label='vendor packaging: no trustworthy subphase reported' ;;
         44) phase_label='vendor packaging: preconditions' ;;
         45) phase_label='vendor packaging: pinned inputs' ;;
-        46) phase_label='vendor packaging: extraction' ;;
+        46) phase_label='vendor packaging: extraction command status unknown' ;;
         47) phase_label='vendor packaging: payload validation and staging' ;;
         48) phase_label='vendor packaging: archive creation' ;;
         49) phase_label='vendor packaging: final verification and move' ;;
+        50) phase_label='vendor packaging: extraction command not reached' ;;
+        51) phase_label='vendor packaging: extraction command returned zero; marker write failed' ;;
+        52) phase_label='vendor packaging: extraction command returned 124' ;;
+        53) phase_label='vendor packaging: extraction command returned 125' ;;
+        54) phase_label='vendor packaging: extraction command returned 126' ;;
+        55) phase_label='vendor packaging: extraction command returned 127' ;;
+        56) phase_label='vendor packaging: extraction command returned another nonzero status' ;;
         125|126|127) phase_label='Docker startup or invocation; no trustworthy phase reported' ;;
         *) phase_label='no trustworthy phase reported' ;;
     esac

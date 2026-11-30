@@ -62,6 +62,11 @@ payload validation and staging, archive creation, or final verification and
 move. If no recognized subphase is available, the log reports that instead.
 The hosted wrapper still suppresses subcommand output.
 
+Extraction diagnostics distinguish setup before the command, a zero status
+followed by a failed marker write, and selected nonzero statuses. A `124`
+status is consistent with GNU `timeout` expiring, but the installer can also
+return `124` itself. None of these labels proves the cause.
+
 The existing packaging checks still verify the vendor `LICENSE`. This job
 does not collect or independently hash a complete set of original notices
 (including the acknowledgement, GPU-list license and module `COPYING`).

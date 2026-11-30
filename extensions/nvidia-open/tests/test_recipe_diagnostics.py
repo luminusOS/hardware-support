@@ -137,7 +137,13 @@ printf '%s\\n' "$FIXTURE_PRIVATE" >&2
         archive.write_text("""\
 set -eu
 printf '%s\\n' "$FIXTURE_PRIVATE" >&2
-[ "$FAULT" != extract ] || exit 49
+case "$FAULT" in
+    extract) exit 19 ;;
+    extract-timeout) sleep 5 ;;
+    extract-124) exit 124 ;;
+    extract-signal) exit 143 ;;
+    extract-after) mkdir .extracted-from ;;
+esac
 mkdir -p "$3/kernel-open/nvidia" "$3/kernel-open/common/inc"
 printf '%s\\n' '-DNV_VERSION_STRING=\\"620.70.06\\"' > "$3/kernel-open/Kbuild"
 printf '%s\\n' 'fixture' '620.70.06' > "$3/.manifest"
@@ -185,6 +191,25 @@ if [[ $FAULT == archive ]]; then
 fi
 exec /usr/bin/gzip "$@"
 """)
+        self.write_executable(self.binaries / "rm", """\
+#!/usr/bin/env bash
+if [[ $FAULT == extract-before && ${!#} == */vendor/files ]]; then
+    printf '%s\\n' "$FIXTURE_PRIVATE" >&2
+    exit 19
+fi
+exec /usr/bin/rm "$@"
+""")
+        self.write_executable(self.binaries / "timeout", """\
+#!/usr/bin/env bash
+case "$FAULT" in
+    extract-killed) kill -KILL "$PPID"; exit 137 ;;
+    extract-timeout) shift; exec /usr/bin/timeout 0.1s "$@" ;;
+    extract-125) exec /usr/bin/timeout invalid-duration "${@:2}" ;;
+    extract-126) exec /usr/bin/timeout "$1" /dev/null ;;
+    extract-127) exec /usr/bin/timeout "$1" "$0.missing" ;;
+esac
+exec /usr/bin/timeout "$@"
+""")
         if fault == "preconditions":
             archive.unlink()
         if fault == "unknown":
@@ -197,7 +222,16 @@ exec /usr/bin/gzip "$@"
             ("none", None),
             ("preconditions", "vendor packaging: preconditions"),
             ("pin", "vendor packaging: pinned inputs"),
-            ("extract", "vendor packaging: extraction"),
+            ("extract-before", "vendor packaging: extraction command not reached"),
+            ("extract", "vendor packaging: extraction command returned another nonzero status"),
+            ("extract-timeout", "vendor packaging: extraction command returned 124"),
+            ("extract-124", "vendor packaging: extraction command returned 124"),
+            ("extract-125", "vendor packaging: extraction command returned 125"),
+            ("extract-126", "vendor packaging: extraction command returned 126"),
+            ("extract-127", "vendor packaging: extraction command returned 127"),
+            ("extract-after", "vendor packaging: extraction command returned zero; marker write failed"),
+            ("extract-killed", "vendor packaging: extraction command status unknown"),
+            ("extract-signal", "vendor packaging: no trustworthy subphase reported"),
             ("payload", "vendor packaging: payload validation and staging"),
             ("archive", "vendor packaging: archive creation"),
             ("final", "vendor packaging: final verification and move"),
@@ -213,3 +247,24 @@ exec /usr/bin/gzip "$@"
                     self.assertEqual(result.returncode, 1)
                     self.assertNotIn("Offline recipe verification: passed", result.stdout)
                     self.assertEqual(result.stderr, f"Offline recipe verification: failed ({phase})\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "real vendor wrappers require non-root")
+    def test_local_wrapper_keeps_raw_extraction_status(self):
+        for fault, status in (("extract", 19), ("extract-124", 124), ("extract-signal", 143)):
+            with self.subTest(fault=fault):
+                inputs = self.install_vendor_fixture(fault)
+                scratch = self.root / "local-scratch"
+                scratch.mkdir(mode=0o700, exist_ok=True)
+                env = os.environ | {
+                    "PATH": f"{self.binaries}:{os.environ['PATH']}",
+                    "FIXTURE_PRIVATE": PRIVATE,
+                    "FAULT": fault,
+                }
+                env.pop("NVIDIA_RECIPE_PHASE_STATUS", None)
+                result = subprocess.run(
+                    ["bash", self.recipe / "bin/build-candidate.sh", next(inputs.glob("*.run")), scratch],
+                    env=env, capture_output=True, text=True, check=False, timeout=10,
+                )
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(list(scratch.iterdir()), [])
