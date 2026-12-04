@@ -1,14 +1,17 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from candidate_archive_fixture import BIN, assemble, check_candidate, load, packer
+from test_assemble_local_candidate import make_modinfo_stub
 
 KERNEL = "7.3.6-300.fc45.x86_64"
 PRODUCER = {
@@ -102,12 +105,18 @@ class CandidateFixtureTests(unittest.TestCase):
         self.inputs.mkdir(mode=0o700)
         for name in assemble.FILES:
             (self.inputs / name).write_bytes(("tiny synthetic " + name).encode())
+        if not (BIN / "module-receipt.py").is_file():
+            self.fail("missing module-receipt.py")
+        tools = make_modinfo_stub(self.root / "tools", TARGET["kernel"])
+        with patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+            load("module-receipt.py").create(json.dumps(TARGET), self.inputs)
 
     def pack(self, label):
         directory = self.root / label
         directory.mkdir(mode=0o700)
         candidate = assemble.assemble(
-            str(directory), PRODUCER, TARGET, [f"{name}={self.inputs / name}" for name in assemble.FILES]
+            str(directory), PRODUCER, TARGET, [f"{name}={self.inputs / name}" for name in assemble.FILES],
+            module_receipt=str(self.inputs / "module-receipt.json"),
         )
         archive = directory / "fixture.tar"
         return archive, packer.pack(candidate, archive)

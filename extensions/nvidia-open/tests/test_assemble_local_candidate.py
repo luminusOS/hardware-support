@@ -40,7 +40,275 @@ TARGET = {
 }
 
 
+def load_receipt_module():
+    path = ENTRY.with_name("module-receipt.py")
+    if not path.is_file():
+        raise AssertionError(f"missing {path}")
+    spec = importlib.util.spec_from_file_location("receipt_fixture", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def make_modinfo_stub(tools: Path, kernel: str, *, version: str = "620.70.06", signer: str = "") -> Path:
+    tools.mkdir(parents=True, exist_ok=True)
+    signer_cmd = f'printf "%s\\n" "{signer}"' if signer else ":"
+    modinfo = tools / "modinfo"
+    modinfo.write_text(
+        "#!/bin/sh\n"
+        f'case "$2" in vermagic) printf "%s SMP\\n" "{kernel}";; '
+        f'version) printf "%s\\n" "{version}";; '
+        f'signer) {signer_cmd};; *) exit 1;; esac\n'
+    )
+    modinfo.chmod(0o755)
+    return tools
+
+
+def create_fixture_receipt(directory: Path, target: dict[str, object] = TARGET) -> None:
+    with tempfile.TemporaryDirectory() as stub_dir:
+        tools = make_modinfo_stub(Path(stub_dir) / "tools", str(target["kernel"]))
+        with patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+            load_receipt_module().create(json.dumps(target), directory)
+
+
 class AssembleLocalCandidateTests(unittest.TestCase):
+    def test_target_version_accepts_only_historical_or_workstation_formats(self):
+        for version in ("45.abcdef012345", "45.0123456789ab", "45.20261202.0"):
+            with self.subTest(version=version):
+                assembler.validate_identity(TARGET | {"version": version}, assembler.TARGET)
+        for version in ("44.abcdef012345", "45.ABCDEF012345", "45.abcdef01234",
+                        "45.abcdef0123456", "45.abcdef01234g", "45.abcdef012345.0",
+                        "45.20261202", "45.20261202.0\n", "45.-abcdef01234"):
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    assembler.validate_identity(TARGET | {"version": version}, assembler.TARGET)
+
+    def test_cli_rejects_unbound_fixture_escape_hatch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = self.make_inputs(root / "inputs")
+            scratch = root / "scratch"
+            scratch.mkdir(mode=0o700)
+            command = self.command(scratch, paths)
+            command.append("--unbound-fixture")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(scratch.iterdir()), [])
+            command.remove("--unbound-fixture")
+            command.remove("--module-receipt")
+            command.remove(str(paths[0].parent / "module-receipt.json"))
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_build_receipt_binds_assembly_target_signer_and_module_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = self.make_inputs(root / "inputs")
+            scratch = root / "scratch"
+            scratch.mkdir(mode=0o700)
+            receipt = root / "inputs" / "module-receipt.json"
+            receipt.unlink()
+            tools = make_modinfo_stub(root / "tools", TARGET["kernel"])
+            env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}"}
+            generated = subprocess.run(
+                [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                 json.dumps(TARGET), str(receipt.parent)],
+                env=env,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            first_bytes = receipt.read_bytes()
+            parsed = json.loads(first_bytes.decode("utf-8"))
+            self.assertEqual(parsed["schema"], 1)
+            self.assertEqual(parsed["target"], TARGET)
+            self.assertEqual(set(parsed["modules"]), set(MODULES))
+            for name in MODULES:
+                self.assertEqual(parsed["modules"][name]["signer"], "")
+                self.assertEqual(
+                    parsed["modules"][name]["sha256"],
+                    hashlib.sha256((root / "inputs" / name).read_bytes()).hexdigest(),
+                )
+            receipt.unlink()
+            regenerated = subprocess.run(
+                [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                 json.dumps(TARGET), str(receipt.parent)],
+                env=env,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(regenerated.returncode, 0, regenerated.stderr)
+            self.assertEqual(receipt.read_bytes(), first_bytes)
+
+            command = self.command(scratch, paths)
+            command.remove("--module-receipt")
+            command.remove(str(receipt))
+            missing = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertEqual(list(scratch.iterdir()), [])
+            command.extend(["--module-receipt", str(receipt)])
+            for field, value in (("manifest", "sha256:" + "d" * 64),
+                                 ("kernel_devel_sha256", "e" * 64)):
+                changed = command.copy()
+                changed[changed.index("--target") + 1] = json.dumps(TARGET | {field: value})
+                result = subprocess.run(changed, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, field)
+                self.assertEqual(list(scratch.iterdir()), [])
+
+            tampered_signer = json.loads(first_bytes.decode("utf-8"))
+            tampered_signer["modules"][MODULES[0]]["signer"] = "LuminusOS"
+            receipt.write_text(json.dumps(tampered_signer, sort_keys=True, separators=(",", ":")) + "\n")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(scratch.iterdir()), [])
+            receipt.write_bytes(first_bytes)
+
+            paths[0].write_bytes(b"changed module")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(scratch.iterdir()), [])
+            paths[0].write_bytes(("payload:" + MODULES[0]).encode())
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_module_receipt_requires_modinfo_and_rejects_arbitrary_signed_or_mismatched_modules(self):
+        receipt_module = load_receipt_module()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mods = root / "mods"
+            mods.mkdir()
+            for name in MODULES:
+                (mods / name).write_bytes(("arbitrary-non-elf:" + name).encode())
+
+            # Default invocation with real modinfo (or failing modinfo) MUST reject arbitrary bytes
+            no_stub = subprocess.run(
+                [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                 json.dumps(TARGET), str(mods)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(no_stub.returncode, 0)
+            self.assertFalse((mods / "module-receipt.json").exists())
+
+            # Direct Python API must not allow bypassing modinfo
+            with self.assertRaises(ValueError):
+                receipt_module.create(json.dumps(TARGET), mods)
+            self.assertFalse((mods / "module-receipt.json").exists())
+
+            # Optional --check-modinfo flag must not exist as an opt-in escape hatch
+            flag_result = subprocess.run(
+                [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                 "--check-modinfo", json.dumps(TARGET), str(mods)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(flag_result.returncode, 0)
+
+            # Signed module reported by modinfo is refused by default
+            for case, kwargs in (
+                ("signed", {"kernel": TARGET["kernel"], "signer": "LuminusOS Key"}),
+                ("wrong-kernel", {"kernel": "9.9.9-wrong.fc45.x86_64"}),
+                ("wrong-version", {"kernel": TARGET["kernel"], "version": "550.00.00"}),
+            ):
+                with self.subTest(case=case):
+                    tools = make_modinfo_stub(root / f"tools-{case}", **kwargs)
+                    env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}"}
+                    rejected = subprocess.run(
+                        [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                         json.dumps(TARGET), str(mods)],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertFalse((mods / "module-receipt.json").exists())
+
+    def test_module_receipt_inspects_private_copy_without_toctou(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mods = root / "mods"
+            mods.mkdir()
+            originals = {}
+            for name in MODULES:
+                data = ("original-module-bytes:" + name).encode()
+                (mods / name).write_bytes(data)
+                originals[name] = (data, hashlib.sha256(data).hexdigest())
+
+            log_file = root / "modinfo.log"
+            tools = root / "tools"
+            tools.mkdir()
+            modinfo = tools / "modinfo"
+            modinfo.write_text(
+                f"#!{sys.executable}\n"
+                "import hashlib, os, stat, sys\n"
+                "from pathlib import Path\n"
+                "field, target_path = sys.argv[2], Path(sys.argv[3])\n"
+                "st = target_path.lstat()\n"
+                "parent_st = target_path.parent.lstat()\n"
+                "digest = hashlib.sha256(target_path.read_bytes()).hexdigest()\n"
+                "with open(os.environ['MODINFO_LOG'], 'a', encoding='utf-8') as out:\n"
+                "    out.write(f'{field}|{target_path}|{stat.S_IMODE(st.st_mode):o}|{stat.S_IMODE(parent_st.st_mode):o}|{digest}\\n')\n"
+                "if field == 'signer' and target_path.name == 'nvidia.ko':\n"
+                "    Path(os.environ['ORIGINAL_MOD']).write_bytes(b'swapped-after-hash-copy')\n"
+                "if field == 'vermagic':\n"
+                "    print(os.environ['TEST_KERNEL'] + ' SMP')\n"
+                "elif field == 'version':\n"
+                "    print('620.70.06')\n"
+            )
+            modinfo.chmod(0o755)
+            env = os.environ | {
+                "PATH": f"{tools}:{os.environ['PATH']}",
+                "MODINFO_LOG": str(log_file),
+                "ORIGINAL_MOD": str(mods / "nvidia.ko"),
+                "TEST_KERNEL": TARGET["kernel"],
+            }
+            result = subprocess.run(
+                [sys.executable, str(ENTRY.with_name("module-receipt.py")),
+                 json.dumps(TARGET), str(mods)],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads((mods / "module-receipt.json").read_text())
+            self.assertEqual(receipt["modules"]["nvidia.ko"]["sha256"], originals["nvidia.ko"][1])
+            self.assertEqual((mods / "nvidia.ko").read_bytes(), b"swapped-after-hash-copy")
+
+            entries = [line.split("|") for line in log_file.read_text().splitlines()]
+            self.assertEqual(len(entries), len(MODULES) * 3)
+            seen_parents = set()
+            for field, inspected_path, file_mode, parent_mode, digest in entries:
+                inspected = Path(inspected_path)
+                self.assertNotEqual(inspected.parent, mods)
+                self.assertEqual(file_mode, "600")
+                self.assertEqual(parent_mode, "700")
+                self.assertEqual(digest, originals[inspected.name][1])
+                self.assertFalse(inspected.exists())
+                seen_parents.add(inspected.parent)
+            for parent in seen_parents:
+                self.assertFalse(parent.exists())
+
+    def test_module_receipt_rejects_signed_module_trailer_and_symlinks(self):
+        receipt_module = load_receipt_module()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tools = make_modinfo_stub(root / "tools", TARGET["kernel"])
+            mods = root / "mods"
+            mods.mkdir()
+            for name in MODULES:
+                (mods / name).write_bytes(("payload:" + name).encode())
+            with patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+                (mods / MODULES[0]).write_bytes(b"elf-bytes~Module signature appended~\n")
+                with self.assertRaises(ValueError):
+                    receipt_module.create(json.dumps(TARGET), mods)
+                self.assertFalse((mods / "module-receipt.json").exists())
+
+                (mods / MODULES[0]).unlink()
+                (mods / MODULES[0]).symlink_to(mods / MODULES[1])
+                with self.assertRaises(ValueError):
+                    receipt_module.create(json.dumps(TARGET), mods)
+                self.assertFalse((mods / "module-receipt.json").exists())
+
+                (mods / MODULES[0]).unlink()
+                (mods / MODULES[0]).write_bytes(b"")
+                with self.assertRaises(ValueError):
+                    receipt_module.create(json.dumps(TARGET), mods)
+                self.assertFalse((mods / "module-receipt.json").exists())
+
     def test_standalone_assembler_ignores_cancellation_signals_at_teardown(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -262,10 +530,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 paths.append(inputs / name)
                 contents[name] = ("payload:" + name).encode()
                 paths[-1].write_bytes(contents[name])
+            create_fixture_receipt(inputs)
             scratch = root / "scratch"
             scratch.mkdir(mode=0o700)
             command = ["python3", str(ENTRY), "--output", str(scratch),
-                       "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET)]
+                       "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET),
+                       "--module-receipt", str(inputs / "module-receipt.json")]
             for name, path in zip(MODULES + ARCHIVES, paths):
                 command.extend(("--file", f"{name}={path}"))
             result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -320,10 +590,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             inputs.mkdir()
             for name in MODULES + ARCHIVES[:-1]:
                 (inputs / name).write_bytes(b"x")
+            create_fixture_receipt(inputs)
             scratch = root / "scratch"
             scratch.mkdir(mode=0o700)
             command = ["python3", str(ENTRY), "--output", str(scratch),
-                       "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET)]
+                       "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET),
+                       "--module-receipt", str(inputs / "module-receipt.json")]
             for name in MODULES + ARCHIVES[:-1]:
                 command.extend(("--file", f"{name}={inputs / name}"))
             result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -425,12 +697,14 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             path = root / name
             path.write_bytes(("payload:" + name).encode())
             paths.append(path)
+        create_fixture_receipt(root)
         return paths
 
     @staticmethod
     def command(scratch: Path, paths: list[Path]) -> list[str]:
         command = ["python3", str(ENTRY), "--output", str(scratch),
-                   "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET)]
+                   "--producer", json.dumps(PRODUCER), "--target", json.dumps(TARGET),
+                   "--module-receipt", str(paths[0].parent / "module-receipt.json")]
         command.extend(part for name, path in zip(MODULES + ARCHIVES, paths)
                        for part in ("--file", f"{name}={path}"))
         return command

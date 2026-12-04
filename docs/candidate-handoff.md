@@ -30,6 +30,68 @@ admission boundary without adopting the NVIDIA early-boot archive.
 
 ## Hosted NVIDIA recipe verification
 
+For local integration, `build-modules.sh` also accepts a frozen Workstation
+target as JSON:
+
+```sh
+bash extensions/nvidia-open/bin/build-modules.sh \
+  "$source_archive" "$kernel_devel_rpm" "$scratch" \
+  --target-json "$workstation_target_json"
+```
+
+The trusted integrator must authenticate the frozen target's origin and verify
+that its digest, kernel and RPM hash correspond to the same Workstation image.
+The object uses the same `version`, `manifest`, `architecture`, `kernel`,
+and `kernel_devel_sha256` fields as the candidate assembler. The version
+accepts the historical numeric date format or `45.` followed by
+exactly 12 lowercase hexadecimal digits. The manifest
+must be a SHA-256 OCI platform digest, and the architecture and kernel
+release must both identify x86_64. The RPM bytes are verified against the
+supplied SHA-256 before extraction (an isolated NEVRA is never accepted), and
+the kernel release selects the build tree and expected module vermagic. The
+build writes a deterministic `module-receipt.json` alongside the four unsigned
+modules, recording the target identity, `signer: ""` and exact module sizes
+and SHA-256 digests. `module-receipt.py` always copies each module into a
+private `0700`/`0600` temporary file while hashing it and runs `modinfo` on
+that private copy to verify `signer == ""`, `vermagic`, and the driver
+version before emitting the receipt. Pass that file to
+`assemble-local-candidate.py` with `--module-receipt` and supply the same
+frozen object to `--target`. Assembly compares the entire target, unsigned
+`signer: ""` claim, and the sizes and hashes of the copied modules against the
+receipt before producing `candidate.json`.
+
+For the companion archive, `source-and-notices.py` builds and independently
+verifies a deterministic `source-and-notices.tar.gz` (canonical USTAR with
+zeroed timestamps/UIDs/GIDs inside a timestamp-free gzip stream) containing
+the four required notices (`NVIDIA-LICENSE`, `NVIDIA-acknowledgements.html`,
+`NVIDIA-supported-gpus-LICENSE`, `kernel-open-COPYING`),
+`open-gpu-kernel-modules-620.70.06.tar.gz`, and a verifiable `SHA256SUMS`.
+Both `build` and `verify` enforce the repository's known SHA-256 pins for
+`NVIDIA-LICENSE` and `open-gpu-kernel-modules-620.70.06.tar.gz` by default
+(fail-closed), rejecting any divergent `--pins-json` or archive even when
+`SHA256SUMS` is self-consistent:
+
+```sh
+python3 extensions/nvidia-open/bin/source-and-notices.py build \
+  --output "$scratch/source-and-notices.tar.gz" \
+  --pins-json "$companion_pins_json" \
+  --input-dir "$companion_inputs"
+python3 extensions/nvidia-open/bin/source-and-notices.py verify \
+  --archive "$scratch/source-and-notices.tar.gz" \
+  --pins-json "$companion_pins_json"
+```
+
+The receipt and companion archive are not signed and do not establish
+provenance. The integrator must protect their origin and integrity from build
+through assembly; an attacker who can replace both receipt and inputs can
+fabricate a match. This check does not authenticate the object, prove the RPM
+belongs to the image, verify its RPM signature, or retrieve the RPM. For
+Fedora inputs the integrator must independently verify the RPM signature
+against a trusted Fedora key as well as the target binding, following the
+existing `docs/images/nvidia-open-source-build.md` lab procedure in the
+workspace. The legacy fixed-pin invocation remains available for recipe
+verification.
+
 `nvidia-open-candidate.yml` defines a build-and-verify job, not an admission
 producer. It has no repository variable configuration. It runs only on a
 manual dispatch of canonical `main`, with the fixed recipe pin

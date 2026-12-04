@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import shlex
 import subprocess
@@ -13,7 +14,7 @@ NEW = "7.3.6-300.fc45.x86_64"
 
 
 class ModuleEntrypointTests(unittest.TestCase):
-    def run_preflight(self, target, rpm_bytes):
+    def run_preflight(self, target, rpm_bytes, identity=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             scripts = root / "scripts"
@@ -29,6 +30,9 @@ class ModuleEntrypointTests(unittest.TestCase):
                 hashlib.sha256(b"new rpm").hexdigest(),
             )
             (scripts / "kernel-pin.py").write_text(helper)
+            (scripts / "assemble-local-candidate.py").write_bytes(
+                (BIN / "assemble-local-candidate.py").read_bytes()
+            )
             source = root / "source"
             source.write_bytes(b"fixture source")
             rpm = root / "rpm"
@@ -55,7 +59,9 @@ class ModuleEntrypointTests(unittest.TestCase):
                 path.write_text(content)
                 path.chmod(0o755)
             command = ["bash", str(script), str(source), str(rpm), str(scratch)]
-            if target is not None:
+            if identity is not None:
+                command.extend(["--target-json", json.dumps(identity)])
+            elif target is not None:
                 command.append(target)
             result = subprocess.run(
                 command,
@@ -70,6 +76,25 @@ class ModuleEntrypointTests(unittest.TestCase):
             )
             self.assertEqual(list(scratch.iterdir()), [])
             return result, marker.exists(), selection.read_text().strip() if selection.exists() else None
+
+    def test_workstation_identity_selects_supplied_rpm_before_extraction(self):
+        identity = {
+            "version": "45.abcdef012345",
+            "manifest": "sha256:" + "a" * 64,
+            "architecture": "x86_64",
+            "kernel": "7.4.0-300.fc45.x86_64",
+            "kernel_devel_sha256": hashlib.sha256(b"workstation rpm").hexdigest(),
+        }
+        result, extracted, _ = self.run_preflight(None, b"workstation rpm", identity)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertTrue(extracted)
+        result, extracted, _ = self.run_preflight(None, b"wrong rpm", identity)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(extracted)
+        nevra_only = {k: v for k, v in identity.items() if k != "kernel_devel_sha256"}
+        result, extracted, _ = self.run_preflight(None, b"workstation rpm", nevra_only)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(extracted)
 
     def test_explicit_736_reaches_fake_extractor_only_after_pin_check(self):
         result, extracted, selected = self.run_preflight(NEW, b"new rpm")
