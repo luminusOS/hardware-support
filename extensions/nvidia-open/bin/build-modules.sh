@@ -4,7 +4,8 @@ umask 077
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-[[ $# -eq 3 || $# -eq 4 ]] || die "Usage: bash $0 OPEN_SOURCE_ARCHIVE KERNEL_DEVEL_RPM SCRATCH_DIRECTORY [KERNEL_RELEASE]"
+[[ $# -eq 3 || $# -eq 4 || ( $# -eq 5 && $4 == --target-json ) ]] ||
+    die "Usage: bash $0 OPEN_SOURCE_ARCHIVE KERNEL_DEVEL_RPM SCRATCH_DIRECTORY [KERNEL_RELEASE | --target-json TARGET_JSON]"
 [[ $EUID -ne 0 && $(uname -m) == x86_64 ]] ||
     die "Build as an unprivileged user on x86_64"
 [[ -f $1 && -f $2 ]] || die "Expected existing source and kernel-devel files"
@@ -37,8 +38,13 @@ cp -- "$2" "$work/kernel-devel.rpm"
 cd -- "$work"
 printf '%s  source.tar.gz\n' "$source_sha" | sha256sum --status -c - ||
     die "source SHA-256 mismatch"
-python3 "$script_dir/kernel-pin.py" "$kernel" "$work/kernel-devel.rpm" ||
-    die "kernel target or kernel-devel pin refused"
+if [[ $# -eq 5 ]]; then
+    kernel=$(python3 "$script_dir/kernel-pin.py" --target-json "$5" "$work/kernel-devel.rpm") ||
+        die "workstation target or kernel-devel identity refused"
+else
+    python3 "$script_dir/kernel-pin.py" "$kernel" "$work/kernel-devel.rpm" ||
+        die "kernel target or kernel-devel pin refused"
+fi
 for tool in gcc g++ make rpm2cpio cpio tar modinfo; do
     command -v "$tool" >/dev/null || die "Missing module build tool: $tool"
 done
@@ -67,6 +73,9 @@ done
     cd -- "$work/unsigned"
     sha256sum "${modules[@]}" > SHA256SUMS
 )
+if [[ $# -eq 5 ]]; then
+    python3 "$script_dir/module-receipt.py" --driver-version "$version" "$5" "$work/unsigned"
+fi
 mv -- "$work/unsigned" "$job/candidate"
 complete=1
 printf '%s\n' "$job/candidate"

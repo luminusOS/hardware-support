@@ -28,12 +28,16 @@ PRODUCER = {
     "attempt": None,
 }
 TARGET = {
-    "version": r"[0-9]+\.[0-9]{8}\.[0-9]+",
+    "version": r"(?:[0-9]+\.[0-9]{8}\.[0-9]+|45\.[0-9a-f]{12})",
     "manifest": r"sha256:[0-9a-f]{64}",
     "architecture": r"[a-z0-9_]+",
     "kernel": r"[A-Za-z0-9][A-Za-z0-9._+-]*",
     "kernel_devel_sha256": r"[0-9a-f]{64}",
 }
+
+
+def reject_constant(value: str) -> None:
+    raise ValueError(f"invalid non-finite JSON value: {value}")
 
 
 def validate_identity(value: dict[str, object], fields: dict[str, str | None]) -> None:
@@ -58,7 +62,31 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def load_identity(value: str) -> object:
     if len(value.encode("utf-8")) > DOCUMENT_LIMIT:
         raise ValueError("identity JSON exceeds 16 KiB")
-    return json.loads(value, object_pairs_hook=unique_object)
+    return json.loads(value, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def read_module_receipt(path: str) -> object:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ValueError("cannot safely open module receipt") from error
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or not 0 < before.st_size <= DOCUMENT_LIMIT):
+            raise ValueError("invalid module receipt")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            payload = stream.read(DOCUMENT_LIMIT + 1)
+        after = os.fstat(fd)
+        if (len(payload) != before.st_size or len(payload) > DOCUMENT_LIMIT
+                or after.st_nlink != 1
+                or before.st_dev != after.st_dev or before.st_ino != after.st_ino
+                or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError("module receipt changed while reading")
+        return load_identity(payload.decode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -99,12 +127,15 @@ def assemble(
     target: dict[str, object],
     file_arguments: Sequence[str],
     *,
+    module_receipt: str | None = None,
     checkpoint: Callable[[], bool] = lambda: True,
 ) -> Path:
     checkpoint()
+    if module_receipt is None:
+        raise ValueError("module receipt is required")
     validate_identity(producer, PRODUCER)
     validate_identity(target, TARGET)
-    if target["architecture"] != "x86_64":
+    if target["architecture"] != "x86_64" or not target["kernel"].endswith(".x86_64"):
         raise ValueError("unsupported local candidate target")
     supplied = {}
     for argument in file_arguments:
@@ -175,6 +206,15 @@ def assemble(
                     if dest_fd is not None:
                         descriptors.callback(os.close, dest_fd)
             claims[name] = {"size": size, "sha256": digest.hexdigest()}
+        receipt = read_module_receipt(module_receipt)
+        expected = {
+            "schema": 1,
+            "target": target,
+            "modules": {name: claims[name] | {"signer": ""} for name in MODULES},
+        }
+        if (type(receipt) is not dict or type(receipt.get("schema")) is not int
+                or receipt != expected):
+            raise ValueError("module receipt target or module hashes do not match")
         document = {
             "schema": 1,
             "producer": producer,
@@ -214,10 +254,12 @@ def main(*, standalone: bool = False) -> None:
     parser.add_argument("--producer", required=True, type=load_identity)
     parser.add_argument("--target", required=True, type=load_identity)
     parser.add_argument("--file", action="append", default=[])
+    parser.add_argument("--module-receipt", required=True)
     args = parser.parse_args()
     with cancellation_checkpoint(restore_handlers=not standalone) as checkpoint:
         try:
             result = assemble(args.output, args.producer, args.target, args.file,
+                              module_receipt=args.module_receipt,
                               checkpoint=checkpoint)
             print(result, flush=True)
         except (OSError, ValueError) as error:
