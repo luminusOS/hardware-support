@@ -133,6 +133,17 @@ class ManifestTests(unittest.TestCase):
             self.assertTrue(any(s["archive"] == "LICENSE" for s in p["files"]),
                             f"{p['name']} missing LICENSE")
 
+    def test_license_notes_name_the_real_license_path(self):
+        notes = M["vendor_archive"]["license_notes"]
+        license_installs = set()
+        for p in M["packages"]:
+            license_installs |= {s["install"] for s in p["files"] if s["archive"] == "LICENSE"}
+        self.assertEqual(license_installs,
+                         {f"usr/share/licenses/nvidia-{M['driver_version']}/LICENSE"})
+        for install in license_installs:
+            self.assertIn(install, notes)
+        self.assertNotIn("archive root", notes)
+
     def test_runtime_domains_covered(self):
         rt = pkg_by_name("nvidia-runtime")
         installs = " ".join(s["install"] for s in rt["files"])

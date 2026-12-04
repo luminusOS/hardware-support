@@ -13,7 +13,7 @@
     ],
     "license_file": "LICENSE",
     "license_sha256": "c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad",
-    "license_notes": "Firmware redistribution clause (SOFTWARE section d): binary files may be distributed unmodified with the agreement provided to each recipient. Both packages therefore carry an unmodified LICENSE copy at the archive root and under usr/share/licenses/.",
+    "license_notes": "Firmware redistribution clause (SOFTWARE section d): binary files may be distributed unmodified with the agreement provided to each recipient. Both packages therefore carry an unmodified LICENSE copy at usr/share/licenses/nvidia-620.70.06/LICENSE within the package directory.",
     "firmware_redistribution_verified_against": "evidence/2026-11-22-nvidia-boot/24-firmware-license.log"
   },
   "reproducible_tar": {
