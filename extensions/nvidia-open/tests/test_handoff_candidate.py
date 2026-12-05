@@ -130,6 +130,86 @@ elif stage == 'relay':
         self.assertNotIn("secret-test-token", result.stdout + result.stderr)
         self.assertEqual(list(self.scratch.iterdir()), [])
 
+    def test_dry_run_builds_without_credentials_or_relay(self):
+        command = self.command()
+        for flag in ("--relay-url", "--audience"):
+            index = command.index(flag)
+            del command[index:index + 2]
+        command.append("--dry-run")
+        env = {k: v for k, v in self.env.items() if not k.startswith("ACTIONS_ID_TOKEN_")}
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "archive_sha256": hashlib.sha256(b"archive").hexdigest(),
+            "archive_size": len(b"archive"),
+        })
+        self.assertEqual([r[0] for r in self.records()], ["build", "notices", "assemble", "pack"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_normal_mode_requires_relay_url_at_parse_time(self):
+        command = self.command()
+        index = command.index("--relay-url")
+        del command[index:index + 2]
+        command[command.index("--target-json") + 1] = "invalid"
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--relay-url", result.stderr)
+        self.assertEqual(self.records(), [])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_normal_mode_requires_audience_at_parse_time(self):
+        command = self.command()
+        index = command.index("--audience")
+        del command[index:index + 2]
+        command[command.index("--target-json") + 1] = "invalid"
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--audience", result.stderr)
+        self.assertEqual(self.records(), [])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_dry_run_stage_failure_cleans_without_leaking(self):
+        command = self.command() + ["--dry-run"]
+        env = {k: v for k, v in self.env.items() if not k.startswith("ACTIONS_ID_TOKEN_")}
+        for stage in ("build", "notices", "assemble", "pack"):
+            with self.subTest(stage=stage):
+                self.log.unlink(missing_ok=True)
+                marker = self.root / ("fail-" + stage)
+                marker.touch()
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+                marker.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("secret-test-token", result.stdout + result.stderr)
+                self.assertNotIn("forbidden-secret", result.stdout + result.stderr)
+                self.assertNotIn("relay", [r[0] for r in self.records()])
+                self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_dry_run_sigterm_cleans_without_leaking(self):
+        (self.root / "build.py").write_text("""\
+import pathlib, time
+pathlib.Path(__file__).with_name('started').touch()
+time.sleep(60)
+""")
+        env = {k: v for k, v in self.env.items() if not k.startswith("ACTIONS_ID_TOKEN_")}
+        proc = subprocess.Popen(self.command() + ["--dry-run"], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10
+            while not (self.root / "started").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue((self.root / "started").exists())
+            proc.send_signal(signal.SIGTERM)
+            stdout, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 143)
+            self.assertNotIn("secret-test-token", stdout + stderr)
+            self.assertNotIn("forbidden-secret", stdout + stderr)
+            self.assertEqual(self.records(), [])
+            self.assertEqual(list(self.scratch.iterdir()), [])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
     def test_rpm_mismatch_fails_before_build(self):
         self.inputs["rpm"].write_bytes(b"changed")
         result = self.invoke()

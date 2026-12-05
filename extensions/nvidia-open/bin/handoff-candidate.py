@@ -158,9 +158,13 @@ def run(args):
            if key in os.environ}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     credentials = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    if any(not os.environ.get(key) for key in credentials):
-        raise HandoffError("OIDC credentials unavailable")
-    relay_env = env | {key: os.environ[key] for key in credentials}
+    dry_run = getattr(args, "dry_run", False)
+    if not dry_run:
+        if not args.relay_url or not args.audience:
+            raise HandoffError("relay URL and audience required")
+        if any(not os.environ.get(key) for key in credentials):
+            raise HandoffError("OIDC credentials unavailable")
+        relay_env = env | {key: os.environ[key] for key in credentials}
     scratch = None
     terminated = False
     def terminate(_signum, _frame):
@@ -176,7 +180,8 @@ def run(args):
         scratch = Path(tempfile.mkdtemp(prefix="handoff-")).resolve()
         os.chmod(scratch, 0o700)
         env.update({"HOME": str(scratch), "TMPDIR": str(scratch)})
-        relay_env.update({"HOME": str(scratch), "TMPDIR": str(scratch)})
+        if not dry_run:
+            relay_env.update({"HOME": str(scratch), "TMPDIR": str(scratch)})
         checkpoint()
         copies = {}
         for key, filename in INPUTS.items():
@@ -225,10 +230,11 @@ def run(args):
         finally:
             os.close(fd)
         summary = {"archive_sha256": digest.hexdigest(), "archive_size": info.st_size}
-        uploaded = stage("relay", args.relay_script, [archive, "--relay-url", args.relay_url,
-                                                       "--audience", args.audience], relay_env)
-        if assembler.load_identity(uploaded) != summary:
-            raise HandoffError("relay receipt mismatch")
+        if not dry_run:
+            uploaded = stage("relay", args.relay_script, [archive, "--relay-url", args.relay_url,
+                                                           "--audience", args.audience], relay_env)
+            if assembler.load_identity(uploaded) != summary:
+                raise HandoffError("relay receipt mismatch")
         return summary
     finally:
         primary = sys.exc_info()[1]
@@ -249,9 +255,12 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description="Privately build and upload an NVIDIA candidate")
-    for name in ("target-json", "producer", "pins-json", "relay-url", "audience",
+    for name in ("target-json", "producer", "pins-json",
                  *(key.replace("_", "-") for key in INPUTS)):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--relay-url")
+    parser.add_argument("--audience")
+    parser.add_argument("--dry-run", action="store_true")
     for name, default in (("build", "build-modules.sh"), ("notices", "source-and-notices.py"),
                           ("assemble", "assemble-local-candidate.py"),
                           ("pack", "pack-local-candidate.py"), ("relay", "relay-upload.py")):
@@ -259,6 +268,11 @@ def main():
     parser.add_argument("--timeout", type=float, default=7200)
     parser.add_argument("--shutdown-timeout", type=float, default=5)
     args = parser.parse_args()
+    if not args.dry_run:
+        missing = [flag for flag, value in (("--relay-url", args.relay_url),
+                                             ("--audience", args.audience)) if not value]
+        if missing:
+            parser.error("the following arguments are required: " + ", ".join(missing))
     try:
         result = run(args)
     except Terminated:
