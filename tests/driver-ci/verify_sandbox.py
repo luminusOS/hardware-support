@@ -12,7 +12,7 @@ from sandbox_handoff import collect, confirm_teardown
 
 HOSTED_IMAGE = (
     "quay.io/fedora/fedora@"
-    "sha256:fe6ef4b1c3ea4d14ef8e6c3ea7f37626a77929d2fd763bda45753361509823ef"
+    "sha256:7adb6f28d5ec08d6a0c67e93c74709d27b80a4873e0589ff1f95d1c9457cf378"
 )
 CACHED_IMAGE = "sha256:2ebd1b6dd1ae3ed5c60a30e597d2833fd9c6c7c3370a403c2326693b5d8be41a"
 FIXTURE_ENV = {
