@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,14 +27,26 @@ except Exception:  # noqa: BLE001
 StageFailure = diagnostics.StageFailure
 
 
-def execute(command, *, cwd=None, stage, nested=False):
+def execute(command, *, cwd=None, env=None, stage, nested=False):
     try:
-        return subprocess.run(command, cwd=cwd, check=True, stdin=subprocess.DEVNULL,
+        return subprocess.run(command, cwd=cwd, env=env, check=True, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE if nested else subprocess.DEVNULL,
                               text=True, timeout=7200).stdout.strip()
     except subprocess.CalledProcessError as error:
         failure = diagnostics.parse(error.stderr) if nested else None
         raise failure or StageFailure(stage, error.returncode) from None
+
+
+def extract_vendor(run, extract):
+    with tempfile.TemporaryDirectory(prefix=".launcher-tmp.", dir=extract) as launcher_tmp:
+        execute(["sh", str(run), "--extract-only", "--target", str(extract / "files")],
+                cwd=extract, env=os.environ | {"TMPDIR": launcher_tmp}, stage="vendor_extract")
+
+
+def build_candidate(run, build_root):
+    return execute(["bash", str(HERE / "build-candidate.sh"), str(run), str(build_root)],
+                   env=os.environ | {"NVIDIA_RECIPE_LAUNCHER_TMP_IN_WORK": "1"},
+                   stage="recipe_build")
 
 
 def main():
@@ -54,8 +67,7 @@ def main():
         raise StageFailure("rpm_verify", 1) from None
     extract = WORK / "extract"
     extract.mkdir(mode=0o700)
-    execute(["sh", str(INPUTS / "vendor.run"), "--extract-only", "--target", str(extract / "files")],
-            cwd=extract, stage="vendor_extract")
+    extract_vendor(INPUTS / "vendor.run", extract)
     vendor = load("hosted-handoff-notices")
     files = vendor.validate_vendor_notices(extract / "files", pins)
     source = INPUTS / "source.tar.gz"
@@ -63,8 +75,7 @@ def main():
     vendor.extract_copying(source, copying, pins["kernel-open-COPYING"])
     build_root = WORK / "vendor"
     build_root.mkdir(mode=0o700)
-    output = Path(execute(["bash", str(HERE / "build-candidate.sh"),
-                           str(INPUTS / "vendor.run"), str(build_root)], stage="recipe_build"))
+    output = Path(build_candidate(INPUTS / "vendor.run", build_root))
     if output.is_symlink() or not output.resolve().is_relative_to(build_root.resolve()):
         raise ValueError("invalid build output")
     execute([
