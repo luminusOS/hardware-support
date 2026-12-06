@@ -27,6 +27,14 @@ def load(name):
     return module
 
 
+try:
+    diagnostics = load("handoff-diagnostics")
+except Exception:  # noqa: BLE001
+    print("hosted handoff failed", file=sys.stderr)
+    raise SystemExit(1) from None
+StageFailure = diagnostics.StageFailure
+
+
 def check_redirect(original, new):
     first, second = urlsplit(original), urlsplit(new)
     if (first.scheme, first.netloc) != (second.scheme, second.netloc):
@@ -85,9 +93,21 @@ def paths():
     return scratch, f"nvidia-handoff:{run_id}-{attempt}"
 
 
-def run_quiet(command, **kwargs):
-    return subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          **kwargs).stdout
+def run_quiet(command, *, stage=None, nested=False, **kwargs):
+    try:
+        result = subprocess.run(command, check=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if nested else subprocess.DEVNULL, **kwargs)
+    except subprocess.CalledProcessError as error:
+        if stage is None:
+            raise
+        failure = diagnostics.parse(error.stderr) if nested else None
+        raise failure or StageFailure(stage, error.returncode) from None
+    if result.returncode:
+        if stage is None:
+            raise subprocess.CalledProcessError(result.returncode, command)
+        failure = diagnostics.parse(result.stderr) if nested else None
+        raise failure or StageFailure(stage, result.returncode)
+    return result.stdout
 
 
 def prepare(scratch):
@@ -117,8 +137,9 @@ def prepare(scratch):
 
 def build(scratch, image):
     run_quiet(["docker", "build", "--platform", "linux/amd64", "--tag", image, "-"],
-              input=DOCKERFILE.encode())
-    run_quiet(docker_command(str(scratch), str(HERE.parent), image, os.getuid(), os.getgid()))
+              input=DOCKERFILE.encode(), stage="docker_build")
+    run_quiet(docker_command(str(scratch), str(HERE.parent), image, os.getuid(), os.getgid()),
+              stage="docker_run", nested=True)
 
 
 def publish(scratch):
@@ -213,10 +234,20 @@ def main():
         raise ValueError("invalid action")
 
 
-if __name__ == "__main__":
+def entrypoint():
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except StageFailure as error:
+        print(f"hosted handoff failed: {error}", file=sys.stderr)
+        return 1
+    except Exception:  # noqa: BLE001
         if len(sys.argv) > 1 and sys.argv[1] == "cleanup":
-            raise SystemExit("cleanup failed; private scratch, container, or image may remain") from None
-        raise SystemExit("hosted handoff failed") from None
+            print("cleanup failed; private scratch, container, or image may remain", file=sys.stderr)
+        else:
+            print("hosted handoff failed", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(entrypoint())

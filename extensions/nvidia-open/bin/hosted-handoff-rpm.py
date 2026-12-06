@@ -17,6 +17,12 @@ ALGORITHM = re.compile(r"(RSA/SHA(?:256|384|512)), ")
 DIGEST_OK = re.compile(r"(?:(?P<area>Header|Payload) (?P<algorithm>SHA(?:1|256|384|512))|MD5) digest: OK")
 
 
+class RpmCommandError(ValueError):
+    def __init__(self, rc):
+        self.rc = rc
+        super().__init__("RPM verification command failed")
+
+
 def parse_verification(output, package):
     lines = output.splitlines()
     if not lines or lines[0] != f"{package}:":
@@ -51,6 +57,8 @@ def run(args, root):
     try:
         result = subprocess.run(args, env=env, capture_output=True, check=True, timeout=120)
         return result.stdout.decode("utf-8", "strict")
+    except subprocess.CalledProcessError as error:
+        raise RpmCommandError(error.returncode) from None
     except (subprocess.SubprocessError, OSError, UnicodeError) as error:
         raise ValueError("RPM verification command failed") from error
 
