@@ -45,6 +45,21 @@ class SignatureTests(unittest.TestCase):
         with patch.object(rpm, "run", self.commands()):
             rpm.verify(self.package, self.key)
 
+    def test_default_key_uses_fedora_45_installed_path(self):
+        key = "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"
+        commands = []
+        run = self.commands()
+
+        def record(args, root):
+            commands.append(args)
+            return run(args, root)
+
+        with patch.object(rpm, "run", record):
+            rpm.verify(self.package)
+
+        self.assertEqual(commands[0][-1], key)
+        self.assertEqual(commands[1][-1], key)
+
     def test_wrong_key_and_unsigned_or_bad_signature_rejected(self):
         scenarios = [
             {"fingerprint": "A" * 40},

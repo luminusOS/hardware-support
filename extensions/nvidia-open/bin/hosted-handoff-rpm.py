@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 FEDORA_45_FINGERPRINT = "4F50A6114CD5C6976A7F1179655A4B02F577861E"
-FEDORA_45_KEY = "/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"
+FEDORA_45_KEY = "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"
 HEADER_OK = re.compile(
     r"Header (?:(?:OpenPGP (?:V[46] )?)|(?:V[46] ))"
     r"(?P<algorithm>RSA/SHA(?:256|384|512)) [Ss]ignature, "
