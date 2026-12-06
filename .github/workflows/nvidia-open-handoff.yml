@@ -1,0 +1,75 @@
+name: NVIDIA open candidate handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_json:
+        description: Canonical target JSON
+        type: string
+        required: true
+      kernel_devel_url:
+        description: Fedora Koji kernel-devel RPM URL
+        type: string
+        required: true
+      notice_pins_json:
+        description: Source and notice SHA-256 pins
+        type: string
+        required: true
+      dry_run:
+        description: Build without uploading to staging
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      archive_key: ${{ steps.publish.outputs.archive_key }}
+      receipt_key: ${{ steps.publish.outputs.receipt_key }}
+      archive_sha256: ${{ steps.publish.outputs.archive_sha256 }}
+      archive_size: ${{ steps.publish.outputs.archive_size }}
+      dry_run: ${{ steps.publish.outputs.dry_run }}
+      run_id: ${{ steps.publish.outputs.run_id }}
+      run_attempt: ${{ steps.publish.outputs.run_attempt }}
+      sha: ${{ steps.publish.outputs.sha }}
+    steps:
+      - name: Enforce trusted context
+        if: github.repository != 'luminusOS/hardware-support' || github.repository_id != '1474434141' || github.ref != 'refs/heads/main' || github.event_name != 'workflow_dispatch'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and verify inputs
+        env:
+          TARGET_JSON: ${{ inputs.target_json }}
+          KERNEL_DEVEL_URL: ${{ inputs.kernel_devel_url }}
+          NOTICE_PINS_JSON: ${{ inputs.notice_pins_json }}
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 extensions/nvidia-open/bin/hosted-handoff-run.py prepare
+      - name: Build offline
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 extensions/nvidia-open/bin/hosted-handoff-run.py build
+      - name: Publish public metadata
+        id: publish
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 extensions/nvidia-open/bin/hosted-handoff-run.py publish
+      - name: Remove private scratch
+        if: always()
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 extensions/nvidia-open/bin/hosted-handoff-run.py cleanup
