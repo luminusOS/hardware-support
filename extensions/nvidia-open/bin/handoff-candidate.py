@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import stat
@@ -14,12 +15,15 @@ import tempfile
 import time
 from pathlib import Path
 
-
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("assembler", HERE / "assemble-local-candidate.py")
 assert spec and spec.loader
 assembler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembler)
+relay_spec = importlib.util.spec_from_file_location("relay_upload", HERE / "relay-upload.py")
+assert relay_spec and relay_spec.loader
+relay_upload = importlib.util.module_from_spec(relay_spec)
+relay_spec.loader.exec_module(relay_upload)
 
 INPUTS = {
     "source_archive": "source",
@@ -142,6 +146,58 @@ def child_directory(value, scratch):
     return resolved
 
 
+def save_archive(archive, destination, summary, checkpoint):
+    destination = os.fspath(destination)
+    absolute = destination.startswith("/")
+    components = destination.split("/")
+    if absolute:
+        components = components[1:]
+    if not components or any(part in ("", ".", "..") for part in components):
+        raise HandoffError("invalid output archive path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    temporary = ".handoff-" + secrets.token_hex(16)
+    directory = os.open("/" if absolute else ".", flags)
+    created = False
+    try:
+        for component in components[:-1]:
+            next_directory = os.open(component, flags, dir_fd=directory)
+            os.close(directory)
+            directory = next_directory
+        try:
+            os.stat(components[-1], dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise HandoffError("output archive already exists")
+        source = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            output = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=directory)
+            created = True
+            digest = hashlib.sha256()
+            size = 0
+            with os.fdopen(output, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                while chunk := os.read(source, 1024 * 1024):
+                    checkpoint()
+                    size += len(chunk)
+                    digest.update(chunk)
+                    stream.write(chunk)
+            if size != summary["archive_size"] or digest.hexdigest() != summary["archive_sha256"]:
+                raise HandoffError("packed archive changed")
+            checkpoint()
+            os.link(temporary, components[-1], src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
+        finally:
+            os.close(source)
+    finally:
+        try:
+            if created:
+                os.unlink(temporary, dir_fd=directory)
+        finally:
+            os.close(directory)
+
+
 def run(args):
     target = assembler.load_identity(args.target_json)
     assembler.validate_identity(target, assembler.TARGET)
@@ -159,6 +215,9 @@ def run(args):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     credentials = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
     dry_run = getattr(args, "dry_run", False)
+    output_archive = getattr(args, "output_archive", None)
+    if output_archive is not None and not dry_run:
+        raise HandoffError("output archive requires dry-run")
     if not dry_run:
         if not args.relay_url or not args.audience:
             raise HandoffError("relay URL and audience required")
@@ -230,11 +289,17 @@ def run(args):
         finally:
             os.close(fd)
         summary = {"archive_sha256": digest.hexdigest(), "archive_size": info.st_size}
-        if not dry_run:
+        if dry_run and output_archive is not None:
+            save_archive(archive, output_archive, summary, checkpoint)
+        elif not dry_run:
             uploaded = stage("relay", args.relay_script, [archive, "--relay-url", args.relay_url,
                                                            "--audience", args.audience], relay_env)
-            if assembler.load_identity(uploaded) != summary:
+            receipt = assembler.load_identity(uploaded)
+            if (set(receipt) != {"archive_sha256", "archive_size", "archive_key", "receipt_key"}
+                    or any(receipt[key] != value for key, value in summary.items())
+                    or not relay_upload.valid_keys(receipt.get("archive_key"), receipt.get("receipt_key"))):
                 raise HandoffError("relay receipt mismatch")
+            summary.update({"archive_key": receipt["archive_key"], "receipt_key": receipt["receipt_key"]})
         return summary
     finally:
         primary = sys.exc_info()[1]
@@ -261,6 +326,7 @@ def main():
     parser.add_argument("--relay-url")
     parser.add_argument("--audience")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--output-archive")
     for name, default in (("build", "build-modules.sh"), ("notices", "source-and-notices.py"),
                           ("assemble", "assemble-local-candidate.py"),
                           ("pack", "pack-local-candidate.py"), ("relay", "relay-upload.py")):
@@ -268,6 +334,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=7200)
     parser.add_argument("--shutdown-timeout", type=float, default=5)
     args = parser.parse_args()
+    if args.output_archive is not None and not args.dry_run:
+        parser.error("--output-archive requires --dry-run")
     if not args.dry_run:
         missing = [flag for flag, value in (("--relay-url", args.relay_url),
                                              ("--audience", args.audience)) if not value]

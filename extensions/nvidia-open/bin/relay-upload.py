@@ -21,6 +21,17 @@ class UploadError(Exception):
     pass
 
 
+def valid_keys(archive_key, receipt_key):
+    prefix = r"(candidates/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/)"
+    if not isinstance(archive_key, str) or not isinstance(receipt_key, str):
+        return False
+    archive_match = re.fullmatch(prefix + r"candidate\.tar", archive_key)
+    receipt_match = re.fullmatch(prefix + r"receipt\.json", receipt_key)
+    return bool(archive_match and receipt_match and archive_match[1] == receipt_match[1]
+                and all(1 <= int(part) <= (1 << 63) - 1
+                        for part in archive_match[1].split("/")[1:4]))
+
+
 def parse_url(url, allow_local_http=False):
     try:
         parsed = urllib.parse.urlsplit(url)
@@ -189,7 +200,8 @@ def upload(path, relay_url, token_provider, *, allow_local_http=False,
             if sent_digest.hexdigest() != archive_hash:
                 raise UploadError("Archive changed during upload")
             result = send("POST", route + "/complete", b"", {}, {201})
-        if result.get("archive_sha256") != archive_hash or result.get("archive_size") != size:
+        if (result.get("archive_sha256") != archive_hash or result.get("archive_size") != size
+                or not valid_keys(result.get("archive_key"), result.get("receipt_key"))):
             raise UploadError("Invalid archive response")
         unchanged()
         return result
@@ -213,7 +225,9 @@ def main():
                         part_size=args.part_size, max_single_put_bytes=args.max_single_put_bytes,
                         allow_local_http=args.allow_local_http)
         print(json.dumps({"archive_sha256": result["archive_sha256"],
-                          "archive_size": result["archive_size"]}, sort_keys=True))
+                          "archive_size": result["archive_size"],
+                          "archive_key": result["archive_key"],
+                          "receipt_key": result["receipt_key"]}, sort_keys=True))
         return 0
     except UploadError as error:
         print(f"relay upload failed: {error}", file=sys.stderr)
