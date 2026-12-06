@@ -78,19 +78,20 @@ def main():
     output = Path(build_candidate(INPUTS / "vendor.run", build_root))
     if output.is_symlink() or not output.resolve().is_relative_to(build_root.resolve()):
         raise ValueError("invalid build output")
-    execute([
-        "python3", str(HERE / "handoff-candidate.py"),
-        "--target-json", config["target"], "--producer", config["producer"],
-        "--pins-json", config["pins"], "--source-archive", str(source),
-        "--kernel-devel-rpm", str(rpm),
-        "--runtime-archive", str(output / "nvidia-runtime-620.70.06.tar.gz"),
-        "--firmware-archive", str(output / "nvidia-firmware-ga10x-620.70.06.tar.gz"),
-        "--nvidia-license", str(files["NVIDIA-LICENSE"]),
-        "--nvidia-acknowledgements", str(files["NVIDIA-acknowledgements.html"]),
-        "--nvidia-supported-gpus-license", str(files["NVIDIA-supported-gpus-LICENSE"]),
-        "--kernel-open-copying", str(copying), "--dry-run",
-        "--output-archive", "/work/out/candidate.tar",
-    ], stage="candidate_run", nested=True)
+    with tempfile.TemporaryDirectory(dir=WORK, prefix="candidate-") as candidate_tmp:
+        execute([
+            "python3", str(HERE / "handoff-candidate.py"),
+            "--target-json", config["target"], "--producer", config["producer"],
+            "--pins-json", config["pins"], "--source-archive", str(source),
+            "--kernel-devel-rpm", str(rpm),
+            "--runtime-archive", str(output / "nvidia-runtime-620.70.06.tar.gz"),
+            "--firmware-archive", str(output / "nvidia-firmware-ga10x-620.70.06.tar.gz"),
+            "--nvidia-license", str(files["NVIDIA-LICENSE"]),
+            "--nvidia-acknowledgements", str(files["NVIDIA-acknowledgements.html"]),
+            "--nvidia-supported-gpus-license", str(files["NVIDIA-supported-gpus-LICENSE"]),
+            "--kernel-open-copying", str(copying), "--dry-run",
+            "--output-archive", "/work/out/candidate.tar",
+        ], env=os.environ | {"TMPDIR": candidate_tmp}, stage="candidate_run", nested=True)
 
 
 if __name__ == "__main__":
