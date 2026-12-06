@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,10 +18,22 @@ def load(name):
     return module
 
 
-def execute(command, *, cwd=None):
-    return subprocess.run(command, cwd=cwd, check=True, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                          timeout=7200).stdout.strip()
+try:
+    diagnostics = load("handoff-diagnostics")
+except Exception:  # noqa: BLE001
+    print("hosted handoff failed", file=sys.stderr)
+    raise SystemExit(1) from None
+StageFailure = diagnostics.StageFailure
+
+
+def execute(command, *, cwd=None, stage, nested=False):
+    try:
+        return subprocess.run(command, cwd=cwd, check=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if nested else subprocess.DEVNULL,
+                              text=True, timeout=7200).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        failure = diagnostics.parse(error.stderr) if nested else None
+        raise failure or StageFailure(stage, error.returncode) from None
 
 
 def main():
@@ -32,11 +45,17 @@ def main():
     with rpm.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != target["kernel_devel_sha256"]:
             raise ValueError("RPM hash mismatch")
-    load("hosted-handoff-rpm").verify(rpm)
+    rpm_helper = load("hosted-handoff-rpm")
+    try:
+        rpm_helper.verify(rpm)
+    except rpm_helper.RpmCommandError as error:
+        raise StageFailure("rpm_verify", error.rc) from None
+    except Exception:  # noqa: BLE001
+        raise StageFailure("rpm_verify", 1) from None
     extract = WORK / "extract"
     extract.mkdir(mode=0o700)
     execute(["sh", str(INPUTS / "vendor.run"), "--extract-only", "--target", str(extract / "files")],
-            cwd=extract)
+            cwd=extract, stage="vendor_extract")
     vendor = load("hosted-handoff-notices")
     files = vendor.validate_vendor_notices(extract / "files", pins)
     source = INPUTS / "source.tar.gz"
@@ -45,7 +64,7 @@ def main():
     build_root = WORK / "vendor"
     build_root.mkdir(mode=0o700)
     output = Path(execute(["bash", str(HERE / "build-candidate.sh"),
-                           str(INPUTS / "vendor.run"), str(build_root)]))
+                           str(INPUTS / "vendor.run"), str(build_root)], stage="recipe_build"))
     if output.is_symlink() or not output.resolve().is_relative_to(build_root.resolve()):
         raise ValueError("invalid build output")
     execute([
@@ -60,11 +79,14 @@ def main():
         "--nvidia-supported-gpus-license", str(files["NVIDIA-supported-gpus-LICENSE"]),
         "--kernel-open-copying", str(copying), "--dry-run",
         "--output-archive", "/work/out/candidate.tar",
-    ])
+    ], stage="candidate_run", nested=True)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except StageFailure as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception:  # noqa: BLE001
         raise SystemExit("offline handoff failed") from None

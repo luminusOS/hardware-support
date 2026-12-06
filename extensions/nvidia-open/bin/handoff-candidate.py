@@ -16,6 +16,13 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+try:
+    diagnostics_spec = importlib.util.spec_from_file_location("diagnostics", HERE / "handoff-diagnostics.py")
+    diagnostics = importlib.util.module_from_spec(diagnostics_spec)
+    diagnostics_spec.loader.exec_module(diagnostics)
+except Exception:  # noqa: BLE001
+    print("hosted handoff failed", file=sys.stderr)
+    raise SystemExit(1) from None
 spec = importlib.util.spec_from_file_location("assembler", HERE / "assemble-local-candidate.py")
 assert spec and spec.loader
 assembler = importlib.util.module_from_spec(spec)
@@ -49,6 +56,11 @@ NOTICES = {
 
 class HandoffError(Exception):
     pass
+
+
+class StageFailure(diagnostics.StageFailure, HandoffError):
+    def __str__(self):
+        return f"{self.stage.removeprefix('candidate_')} failed"
 
 
 class Terminated(BaseException):
@@ -123,7 +135,9 @@ def run_stage(name, command, env, cwd, timeout, grace, checkpoint):
                     continue
             checkpoint()
             if status:
-                raise HandoffError(f"{name} failed")
+                raise StageFailure({"build": "candidate_build", "notices": "candidate_notices",
+                                    "assemble": "candidate_assemble", "pack": "candidate_pack",
+                                    "relay": "candidate_relay"}.get(name, "candidate_run"), status)
         finally:
             kill_group(process, grace)
         output.seek(0)
@@ -345,10 +359,13 @@ def main():
         result = run(args)
     except Terminated:
         return 143
-    except HandoffError as error:
-        print(f"handoff failed: {error}", file=sys.stderr)
+    except StageFailure as error:
+        print(f"stage={error.stage} rc={error.rc}", file=sys.stderr)
         return 1
-    except (Exception, KeyboardInterrupt):
+    except HandoffError:
+        print("handoff failed", file=sys.stderr)
+        return 1
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001
         print("handoff failed", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
