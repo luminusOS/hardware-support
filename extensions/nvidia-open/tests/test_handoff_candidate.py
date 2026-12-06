@@ -1,5 +1,5 @@
-import hashlib
 import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -17,7 +17,6 @@ from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
-
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin/handoff-candidate.py"
 
@@ -76,7 +75,13 @@ elif stage == 'pack':
     pathlib.Path(args[args.index('--output')+1]).write_bytes(b'archive')
 elif stage == 'relay':
     data = pathlib.Path(args[0]).read_bytes()
-    print(json.dumps({'archive_sha256': hashlib.sha256(data).hexdigest(), 'archive_size': len(data)}))
+    receipt = {'archive_sha256': hashlib.sha256(data).hexdigest(), 'archive_size': len(data),
+               'archive_key': 'candidates/1/2/3/candidate.tar',
+               'receipt_key': 'candidates/1/2/3/receipt.json'}
+    override = root / 'receipt.json'
+    if override.exists():
+        receipt = json.loads(override.read_text())
+    print(json.dumps(receipt))
 """)
         for name in ("build", "notices", "assemble", "pack", "relay"):
             (self.root / (name + ".py")).write_text(self.stub.read_text())
@@ -111,7 +116,8 @@ elif stage == 'relay':
     def test_happy_path_is_private(self):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsInstance(json.loads(result.stdout), dict)
+        self.assertEqual(json.loads(result.stdout)["archive_key"], "candidates/1/2/3/candidate.tar")
+        self.assertEqual(json.loads(result.stdout)["receipt_key"], "candidates/1/2/3/receipt.json")
         records = self.records()
         self.assertEqual([r[0] for r in records], ["build", "notices", "assemble", "pack", "relay"])
         self.assertEqual(records[0][1][-2:], ["--target-json", self.target])
@@ -145,6 +151,115 @@ elif stage == 'relay':
         })
         self.assertEqual([r[0] for r in self.records()], ["build", "notices", "assemble", "pack"])
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_dry_run_output_archive(self):
+        output = self.root / "candidate.tar"
+        result = subprocess.run(self.command() + ["--dry-run", "--output-archive", str(output)],
+                                env=self.env, capture_output=True, text=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(hashlib.sha256(output.read_bytes()).hexdigest(),
+                         json.loads(result.stdout)["archive_sha256"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_dry_run_output_archive_relative_path(self):
+        (self.root / "output").mkdir()
+        result = subprocess.run(self.command() + ["--dry-run", "--output-archive", "output/candidate.tar"],
+                                cwd=self.root, env=self.env, capture_output=True, text=True,
+                                timeout=20, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.root / "output" / "candidate.tar"
+        self.assertEqual(hashlib.sha256(output.read_bytes()).hexdigest(),
+                         json.loads(result.stdout)["archive_sha256"])
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_output_archive_rejects_invalid_destinations(self):
+        output = self.root / "candidate.tar"
+        result = subprocess.run(self.command() + ["--output-archive", str(output)],
+                                env=self.env, capture_output=True, text=True, timeout=20, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        for kind in ("existing", "symlink", "parent-symlink"):
+            with self.subTest(kind=kind):
+                output.unlink(missing_ok=True)
+                dest = output
+                if kind == "existing":
+                    output.write_bytes(b"existing")
+                elif kind == "symlink":
+                    output.symlink_to(self.root / "missing")
+                else:
+                    parent = self.root / "parent"
+                    parent.symlink_to(self.root, target_is_directory=True)
+                    dest = parent / "other.tar"
+                result = subprocess.run(self.command() + ["--dry-run", "--output-archive", str(dest)],
+                                        env=self.env, capture_output=True, text=True, timeout=20,
+                                        check=False)
+                self.assertNotEqual(result.returncode, 0)
+                if kind == "existing":
+                    self.assertEqual(output.read_bytes(), b"existing")
+                elif kind == "symlink":
+                    self.assertTrue(output.is_symlink())
+                self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_output_archive_race_does_not_overwrite_or_leave_temporary_file(self):
+        spec = importlib.util.spec_from_file_location("handoff_race", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        archive = self.root / "source.tar"
+        archive.write_bytes(b"archive")
+        output = self.root / "output.tar"
+        summary = {"archive_sha256": hashlib.sha256(b"archive").hexdigest(), "archive_size": 7}
+
+        def concurrent_create(*args, **kwargs):
+            output.write_bytes(b"other")
+            raise FileExistsError()
+
+        with mock.patch.object(module.os, "link", side_effect=concurrent_create), \
+                self.assertRaises(FileExistsError):
+            module.save_archive(archive, output, summary, lambda: None)
+        self.assertEqual(output.read_bytes(), b"other")
+        self.assertEqual(list(self.root.glob(".handoff-*")), [])
+
+    def test_output_archive_rejects_symlink_in_non_immediate_ancestor(self):
+        actual = self.root / "actual"
+        (actual / "child").mkdir(parents=True)
+        link = self.root / "link"
+        link.symlink_to(actual, target_is_directory=True)
+        output = link / "child" / "archive.tar"
+        result = subprocess.run(self.command() + ["--dry-run", "--output-archive", str(output)],
+                                env=self.env, capture_output=True, text=True, timeout=20, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list((actual / "child").iterdir()), [])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_output_archive_rejects_dot_components_and_empty_path(self):
+        for output in ("", ".", "..", str(self.root) + "/./archive.tar",
+                       str(self.root) + "/../archive.tar", str(self.root) + "/"):
+            with self.subTest(output=output):
+                result = subprocess.run(self.command() + ["--dry-run", "--output-archive", output],
+                                        env=self.env, capture_output=True, text=True,
+                                        timeout=20, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_rejects_invalid_relay_keys(self):
+        receipt = {"archive_sha256": hashlib.sha256(b"archive").hexdigest(),
+                   "archive_size": len(b"archive"),
+                   "archive_key": "candidates/1/2/3/candidate.tar",
+                   "receipt_key": "candidates/1/2/3/receipt.json"}
+        for key, value in (("archive_key", None), ("receipt_key", None),
+                           ("archive_key", "bad"), ("receipt_key", "bad"),
+                           ("receipt_key", "candidates/1/2/4/receipt.json")):
+            with self.subTest(key=key, value=value):
+                modified = receipt.copy()
+                if value is None:
+                    del modified[key]
+                else:
+                    modified[key] = value
+                (self.root / "receipt.json").write_text(json.dumps(modified))
+                result = self.invoke()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_normal_mode_requires_relay_url_at_parse_time(self):
         command = self.command()
@@ -370,7 +485,9 @@ time.sleep(60)
                 uploaded.append(body)
                 requests.append(("upload", self.path))
                 self.respond({"archive_sha256": hashlib.sha256(body).hexdigest(),
-                              "archive_size": len(body)}, 201)
+                              "archive_size": len(body),
+                              "archive_key": "candidates/1/2/3/candidate.tar",
+                              "receipt_key": "candidates/1/2/3/receipt.json"}, 201)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

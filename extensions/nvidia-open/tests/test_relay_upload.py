@@ -64,7 +64,11 @@ class RelayHandler(BaseHTTPRequestHandler):
         else:
             response = {"archive_sha256": self.headers.get("X-Archive-Sha256")
                         or self.server.init["archive_sha256"], "archive_size":
-                        len(body) if body else self.server.init["total_bytes"]}
+                        len(body) if body else self.server.init["total_bytes"],
+                        "archive_key": "candidates/1/2/3/candidate.tar",
+                        "receipt_key": "candidates/1/2/3/receipt.json"}
+            if self.server.response_override is not None:
+                response = self.server.response_override(response)
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/stolen")
@@ -88,6 +92,7 @@ class RelayUploadTests(unittest.TestCase):
         self.server.oidc_requests = []
         self.server.jwt_tokens = []
         self.server.oidc_failure = False
+        self.server.response_override = None
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -132,10 +137,14 @@ class RelayUploadTests(unittest.TestCase):
             self.assertNotIn("X-Archive-Sha256", headers)
             self.assertNotIn("Content-Type", headers)
         self.assertEqual(result["archive_sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["archive_key"], "candidates/1/2/3/candidate.tar")
+        self.assertEqual(result["receipt_key"], "candidates/1/2/3/receipt.json")
 
     def test_single_put(self):
         self.path.write_bytes(b"a" * 10240)
-        self.upload()
+        result = self.upload()
+        self.assertEqual(result["archive_key"], "candidates/1/2/3/candidate.tar")
+        self.assertEqual(result["receipt_key"], "candidates/1/2/3/receipt.json")
         self.assertEqual(self.server.requests[0][0:2], ("PUT", "/v1/candidates"))
         self.assertEqual(len(self.server.requests), 1)
         _, _, headers, body = self.server.requests[0]
@@ -144,6 +153,70 @@ class RelayUploadTests(unittest.TestCase):
         self.assertEqual(headers["Content-Length"], "10240")
         self.assertNotIn("X-Part-Sha256", headers)
         self.assertNotIn("Content-Type", headers)
+
+    def test_rejects_invalid_archive_and_receipt_keys(self):
+        self.path.write_bytes(b"a" * 10240)
+        cases = [
+            ("archive_key", None), ("receipt_key", None),
+            ("archive_key", ""), ("receipt_key", 1),
+            ("archive_key", "candidates/01/2/3/candidate.tar"),
+            ("archive_key", "candidates/1/2/3/candidate.tar\n"),
+            ("receipt_key", "candidates/1/2/4/receipt.json"),
+            ("receipt_key", "candidates/1/2/3/candidate.tar"),
+            ("archive_key", "candidates/12345678901234567890/2/3/candidate.tar"),
+        ]
+        cases += [(key, f"candidates/{'/'.join(parts)}/{filename}")
+                  for key, filename in (("archive_key", "candidate.tar"),
+                                        ("receipt_key", "receipt.json"))
+                  for parts in (["9223372036854775808", "2", "3"],
+                                ["1", "9223372036854775808", "3"],
+                                ["1", "2", "9223372036854775808"])]
+        for multipart in (False, True):
+            self.path.write_bytes(b"a" * (5 * MIB + 10240 if multipart else 10240))
+            for key, value in cases:
+                with self.subTest(multipart=multipart, key=key, value=value):
+                    def alter(response, key=key, value=value):
+                        if value is None:
+                            response.pop(key)
+                        else:
+                            response[key] = value
+                        return response
+                    self.server.response_override = alter
+                    self.tokens = iter(f"token-{i}" for i in range(20))
+                    with self.assertRaises(client.UploadError):
+                        self.upload(part_size=5 * MIB, max_single_put_bytes=5 * MIB)
+
+    def test_accepts_maximum_signed_ids_in_both_upload_modes(self):
+        maximum = "9223372036854775807"
+        for multipart in (False, True):
+            with self.subTest(multipart=multipart):
+                self.path.write_bytes(b"a" * (5 * MIB + 10240 if multipart else 10240))
+                def alter(response):
+                    prefix = f"candidates/{maximum}/{maximum}/{maximum}/"
+                    response["archive_key"] = prefix + "candidate.tar"
+                    response["receipt_key"] = prefix + "receipt.json"
+                    return response
+                self.server.response_override = alter
+                self.tokens = iter(f"token-{i}" for i in range(20))
+                result = self.upload(part_size=5 * MIB, max_single_put_bytes=5 * MIB)
+                self.assertEqual(result["archive_key"], f"candidates/{maximum}/{maximum}/{maximum}/candidate.tar")
+                self.assertEqual(result["receipt_key"], f"candidates/{maximum}/{maximum}/{maximum}/receipt.json")
+
+    def test_rejects_matching_overflow_ids_in_both_upload_modes(self):
+        overflow = "9223372036854775808"
+        for multipart in (False, True):
+            self.path.write_bytes(b"a" * (5 * MIB + 10240 if multipart else 10240))
+            for parts in ((overflow, "2", "3"), ("1", overflow, "3"), ("1", "2", overflow)):
+                with self.subTest(multipart=multipart, parts=parts):
+                    def alter(response, parts=parts):
+                        prefix = "candidates/" + "/".join(parts) + "/"
+                        response["archive_key"] = prefix + "candidate.tar"
+                        response["receipt_key"] = prefix + "receipt.json"
+                        return response
+                    self.server.response_override = alter
+                    self.tokens = iter(f"token-{i}" for i in range(20))
+                    with self.assertRaises(client.UploadError):
+                        self.upload(part_size=5 * MIB, max_single_put_bytes=5 * MIB)
 
     def test_invalid_files_and_url(self):
         self.path.write_bytes(b"a")
@@ -284,6 +357,10 @@ class RelayUploadTests(unittest.TestCase):
                 self.assert_cli_secrets_absent(result)
                 if name == "success":
                     self.assertEqual(json.loads(result.stdout)["archive_size"], size)
+                    self.assertEqual(json.loads(result.stdout)["archive_key"],
+                                     "candidates/1/2/3/candidate.tar")
+                    self.assertEqual(json.loads(result.stdout)["receipt_key"],
+                                     "candidates/1/2/3/receipt.json")
                 else:
                     self.assertEqual(result.stdout, "")
                     self.assertIn("relay upload failed", result.stderr)
