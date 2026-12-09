@@ -11,8 +11,8 @@ from unittest.mock import Mock
 from sandbox_handoff import collect, confirm_teardown
 
 HOSTED_IMAGE = (
-    "quay.io/fedora/fedora@"
-    "sha256:2a8cb8540118875bb5b48ffba9c8a670e2a8bcd61153856a5f8a46158e001104"
+    "registry.fedoraproject.org/fedora@"
+    "sha256:9a25fbd290b867469a9da1ba235b81a41fdde57e007532efb25c34ccde0442ed"
 )
 CACHED_IMAGE = "sha256:2ebd1b6dd1ae3ed5c60a30e597d2833fd9c6c7c3370a403c2326693b5d8be41a"
 FIXTURE_ENV = {
