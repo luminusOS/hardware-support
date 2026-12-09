@@ -391,3 +391,50 @@ class RelayUploadTests(unittest.TestCase):
                 self.assert_cli_secrets_absent(result)
         self.assertFalse(self.server.oidc_requests)
         self.assertFalse(self.server.requests)
+
+    def test_default_part_size_uses_eight_mib_within_protocol_limits(self):
+        self.assertEqual(client.MIN_PART, 5 * MIB)
+        self.assertEqual(client.MAX_PART, 50 * MIB)
+        self.assertEqual(client.DEFAULT_PART, 8 * MIB)
+        self.assertTrue(client.MIN_PART <= client.DEFAULT_PART <= client.MAX_PART)
+
+        raw = b"d" * (8 * MIB + 8192)
+        self.path.write_bytes(raw)
+        result = self.upload()
+        self.assertEqual(result["archive_size"], len(raw))
+        self.assertEqual([path for _, path, _, _ in self.server.requests], [
+            "/v1/candidates/multipart/init",
+            "/v1/candidates/multipart/id%2Bsafe%3D/parts/1",
+            "/v1/candidates/multipart/id%2Bsafe%3D/parts/2",
+            "/v1/candidates/multipart/id%2Bsafe%3D/complete",
+        ])
+        self.assertEqual(json.loads(self.server.requests[0][3])["part_size"], 8 * MIB)
+        self.assertEqual([len(req[3]) for req in self.server.requests[1:3]], [8 * MIB, 8192])
+
+        self.server.requests.clear()
+        self.path.write_bytes(b"e" * (8 * MIB - 2048))
+        self.upload()
+        self.assertEqual([(method, path) for method, path, _, _ in self.server.requests],
+                         [("PUT", "/v1/candidates")])
+
+        self.server.requests.clear()
+        self.path.write_bytes(raw)
+        self.upload(part_size=client.MAX_PART, max_single_put_bytes=client.MAX_PART)
+        self.assertEqual([(method, path) for method, path, _, _ in self.server.requests],
+                         [("PUT", "/v1/candidates")])
+
+    def test_cli_defaults_to_eight_mib_multipart(self):
+        raw = b"f" * (8 * MIB + 8192)
+        self.path.write_bytes(raw)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_cli_secrets_absent(result)
+        self.assertEqual(json.loads(result.stdout)["archive_size"], len(raw))
+        self.assertEqual([path for _, path, _, _ in self.server.requests], [
+            "/v1/candidates/multipart/init",
+            "/v1/candidates/multipart/id%2Bsafe%3D/parts/1",
+            "/v1/candidates/multipart/id%2Bsafe%3D/parts/2",
+            "/v1/candidates/multipart/id%2Bsafe%3D/complete",
+        ])
+        self.assertEqual(json.loads(self.server.requests[0][3])["part_size"], 8 * MIB)
+        self.assertEqual([len(req[3]) for req in self.server.requests[1:3]], [8 * MIB, 8192])

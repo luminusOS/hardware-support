@@ -14,6 +14,7 @@ MIB = 1024 * 1024
 MAX_ARCHIVE = 512 * MIB
 MAX_PART = 50 * MIB
 MIN_PART = 5 * MIB
+DEFAULT_PART = 8 * MIB
 RECORD = 10240
 
 
@@ -108,7 +109,7 @@ class GithubTokenProvider:
 
 
 def upload(path, relay_url, token_provider, *, allow_local_http=False,
-           part_size=MAX_PART, max_single_put_bytes=MAX_PART):
+           part_size=DEFAULT_PART, max_single_put_bytes=DEFAULT_PART):
     origin = parse_url(relay_url, allow_local_http)
     if not (MIN_PART <= part_size <= MAX_PART and 1 <= max_single_put_bytes <= MAX_PART):
         raise UploadError("Invalid upload limits")
@@ -216,8 +217,8 @@ def main():
     parser.add_argument("archive")
     parser.add_argument("--relay-url", required=True)
     parser.add_argument("--audience", required=True)
-    parser.add_argument("--part-size", type=int, default=MAX_PART)
-    parser.add_argument("--max-single-put-bytes", type=int, default=MAX_PART)
+    parser.add_argument("--part-size", type=int, default=DEFAULT_PART)
+    parser.add_argument("--max-single-put-bytes", type=int, default=DEFAULT_PART)
     parser.add_argument("--allow-local-http", action="store_true")
     args = parser.parse_args()
     try:
