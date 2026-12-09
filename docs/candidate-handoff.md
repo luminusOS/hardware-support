@@ -176,12 +176,12 @@ python3 extensions/nvidia-open/bin/relay-upload.py candidate.tar \
 ```
 
 The audience must match the Worker's `OIDC_AUDIENCE`. The client obtains a new
-GitHub OIDC token for every request. It uses a single PUT up to 50 MiB and
-multipart above that size, with 50 MiB parts by default. `--part-size` and
-`--max-single-put-bytes` accept byte counts when a deployment requires lower
-limits. HTTP is rejected except for explicitly enabled local testing with
-`--allow-local-http`. A failed upload is not automatically retried: the
-attempt may be locked or require operator reconciliation.
+GitHub OIDC token for every request. It uses a single PUT up to 8 MiB and
+multipart above that size, with 8 MiB parts by default. `--part-size` and
+`--max-single-put-bytes` accept byte counts up to 50 MiB when a deployment
+requires different limits. HTTP is rejected except for explicitly enabled local
+testing with `--allow-local-http`. A failed upload is not automatically retried:
+the attempt may be locked or require operator reconciliation.
 
 ## Synthetic driver CI
 
