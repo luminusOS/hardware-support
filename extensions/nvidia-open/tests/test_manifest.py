@@ -146,11 +146,29 @@ class ManifestTests(unittest.TestCase):
 
     def test_runtime_domains_covered(self):
         rt = pkg_by_name("nvidia-runtime")
-        installs = " ".join(s["install"] for s in rt["files"])
-        for need in ["egl_vendor.d/10_nvidia.json", "egl_external_platform.d/15_nvidia_gbm.json",
-                     "vulkan/icd.d/nvidia_icd.json", "libGLX_nvidia.so.620.70.06",
-                     "libnvidia-ml.so.620.70.06", "bin/nvidia-smi"]:
+        installs = {s["install"] for s in rt["files"]}
+        symlinks = {s["install"] for s in rt.get("symlinks", [])}
+        for need in [
+            "usr/share/glvnd/egl_vendor.d/10_nvidia.json",
+            "usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json",
+            "usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json",
+            "usr/share/egl/egl_external_platform.d/09_nvidia_wayland2.json",
+            "usr/share/egl/egl_external_platform.d/20_nvidia_xcb.json",
+            "usr/share/egl/egl_external_platform.d/20_nvidia_xlib.json",
+            "usr/share/vulkan/icd.d/nvidia_icd.json",
+            "usr/lib64/libGLX_nvidia.so.620.70.06",
+            "usr/lib64/libnvidia-ml.so.620.70.06",
+            "usr/bin/nvidia-smi",
+        ]:
             self.assertIn(need, installs)
+        self.assertIn("usr/lib64/gbm/nvidia-drm_gbm.so", symlinks)
+        for p in M["packages"]:
+            for spec in p["files"] + p.get("symlinks", []):
+                if "egl_external_platform.d/" in spec["install"]:
+                    self.assertTrue(
+                        spec["install"].startswith("usr/share/egl/egl_external_platform.d/"),
+                        f"EGL external platform config installed under wrong path: {spec['install']}",
+                    )
 
 
 if __name__ == "__main__":
