@@ -10,8 +10,9 @@ Its result cannot establish the cause of an earlier extraction failure.
 
 On pull requests to canonical `main`, `sandbox-proof` runs on the hosted
 Ubuntu 24.04 x86-64 runner. It pulls the Fedora 45 amd64 manifest pinned in
-`verify_sandbox.py` from Quay before container creation. Container creation
-does not pull. The two bind mounts contain only disposable synthetic data.
+`verify_sandbox.py` from `registry.fedoraproject.org` before container
+creation. Container creation does not pull. The two bind mounts contain only
+disposable synthetic data.
 The fixture checks its nonroot identity, zero capabilities, no-new-privileges,
 read-only root and input mounts, writable output mount, loopback-only
 networking, and absence of the fake OIDC and runner-command variables.
