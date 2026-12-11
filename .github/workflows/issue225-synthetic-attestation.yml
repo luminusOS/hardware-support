@@ -1,0 +1,89 @@
+name: Synthetic declaration attestation diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  synthetic:
+    if: github.repository == 'luminusOS/hardware-support' && github.repository_id == '1474434141' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Create synthetic declaration
+        id: declaration
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/issue225-synthetic"
+          python3 -c 'import json, secrets, sys; json.dump({"synthetic": True, "nonce": secrets.token_hex(32)}, open(sys.argv[1], "x"), sort_keys=True)' "$RUNNER_TEMP/issue225-synthetic/declaration.json"
+          printf 'digest=sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/issue225-synthetic/declaration.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Attest synthetic declaration
+        id: attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: declaration.json
+          subject-digest: ${{ steps.declaration.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: false
+      - name: Verify attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attestation.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh attestation verify "$RUNNER_TEMP/issue225-synthetic/declaration.json" \
+            --bundle "$BUNDLE" --repo luminusOS/hardware-support \
+            --signer-workflow luminusOS/hardware-support/.github/workflows/issue225-synthetic-attestation.yml \
+            --signer-digest "$GITHUB_SHA" --source-digest "$GITHUB_SHA" \
+            --source-ref refs/heads/main --deny-self-hosted-runners --format json \
+            > "$RUNNER_TEMP/issue225-synthetic/verification.json"
+      - name: Check verified identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import hashlib, json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "issue225-synthetic"
+          results = json.loads((root / "verification.json").read_bytes())
+          if type(results) is not list or len(results) != 1:
+              raise SystemExit("invalid result count")
+          verified = results[0]["verificationResult"]
+          certificate = verified["signature"]["certificate"]
+          statement = verified["statement"]
+          invocation = "https://github.com/luminusOS/hardware-support/actions/runs/{}/attempts/{}".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+          expected_subject = [{"name": "declaration.json", "digest": {"sha256": hashlib.sha256((root / "declaration.json").read_bytes()).hexdigest()}}]
+          if certificate["issuer"] != "https://token.actions.githubusercontent.com" or certificate["sourceRepositoryIdentifier"] != "1474434141" or certificate["runInvocationURI"] != invocation or certificate["buildSignerURI"] != "https://github.com/luminusOS/hardware-support/.github/workflows/issue225-synthetic-attestation.yml@refs/heads/main" or statement["_type"] != "https://in-toto.io/Statement/v1" or statement["predicateType"] != "https://slsa.dev/provenance/v1" or statement["subject"] != expected_subject:
+              raise SystemExit("attestation identity mismatch")
+          print("Synthetic declaration attestation and run identity verified")
+          '
+      - name: Remove synthetic files
+        if: always()
+        env:
+          BUNDLE: ${{ steps.attestation.outputs.bundle-path }}
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/issue225-synthetic/declaration.json" "$RUNNER_TEMP/issue225-synthetic/verification.json"
+          rmdir "$RUNNER_TEMP/issue225-synthetic" 2>/dev/null || true
+          python3 -c '
+          import os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          raw = os.environ["BUNDLE"]
+          if raw:
+              bundle = pathlib.Path(raw)
+              parent = bundle.parent
+              if bundle.name != "attestation.json" or parent.is_symlink() or parent.resolve(strict=True).parent != root or bundle.is_symlink():
+                  raise SystemExit("refusing unexpected bundle path")
+              bundle.unlink(missing_ok=True)
+              parent.rmdir()
+              record = root / "created_attestation_paths.txt"
+              if record.is_file() and not record.is_symlink() and record.read_text().splitlines() == [raw]:
+                  record.unlink()
+          '
