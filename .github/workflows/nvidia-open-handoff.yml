@@ -19,11 +19,16 @@ on:
         description: Build without uploading to staging
         type: boolean
         default: true
+      oidc_diagnostic:
+        description: Verify handoff OIDC identity without building or publishing
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   handoff:
+    if: ${{ !inputs.oidc_diagnostic }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -73,3 +78,20 @@ jobs:
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 extensions/nvidia-open/bin/hosted-handoff-run.py cleanup
+
+  oidc-diagnostic:
+    if: ${{ inputs.oidc_diagnostic }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Enforce trusted context
+        if: github.repository != 'luminusOS/hardware-support' || github.repository_id != '1474434141' || github.ref != 'refs/heads/main' || github.event_name != 'workflow_dispatch'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify signed OIDC identity
+        run: node .github/oidc-handoff.cjs
