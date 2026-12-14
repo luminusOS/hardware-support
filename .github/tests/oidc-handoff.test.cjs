@@ -36,6 +36,46 @@ test('key rotation accepts only unique trusted key', () => {
 test('rejects any other repository identity', () => {
   assert.throws(() => verify(token(claims), { keys:[jwk] }, env, 'example/other', 1000));
 });
+test('accepts canonical x5t metadata without using it for key selection', () => {
+  const header = {alg:'RS256', kid:'key', typ:'JWT', x5t:'AQ'};
+  assert.doesNotThrow(() => verify(token(claims, pair.privateKey, header), {keys:[jwk]}, env, repo, 1000));
+  for (const x5t of ['', 'A', 'AB', 'AQ=', 'A+', null, 1, {}])
+    assert.throws(() => verify(token(claims, pair.privateKey, {...header, x5t}), {keys:[jwk]}, env, repo, 1000));
+  assert.throws(() => verify(token(claims, other.privateKey, header), {keys:[jwk]}, env, repo, 1000));
+  assert.throws(() => verify(token(claims, pair.privateKey, {...header, kid:'missing'}), {keys:[jwk]}, env, repo, 1000));
+  assert.throws(() => verify(token(claims, pair.privateKey, {...header, extra:'AQ'}), {keys:[jwk]}, env, repo, 1000));
+});
+test('reports fixed failure categories without exposing untrusted data', async () => {
+  const now = Math.floor(Date.now()/1000);
+  const valid = {...claims, iat:now, nbf:now, exp:now+100};
+  const secret = 'synthetic-sensitive-value';
+  const requestEnv = {...env, ACTIONS_ID_TOKEN_REQUEST_URL:'https://runner.actions.githubusercontent.com/oidc',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN:secret};
+  const cases = [
+    ['token', 'invalid.synthetic-sensitive-value', {keys:[jwk]}],
+    ['header', token(valid, pair.privateKey, {alg:'RS256', kid:'key', x5t:''}), {keys:[jwk]}],
+    ['key', token(valid, pair.privateKey, {alg:'RS256', kid:'missing'}), {keys:[jwk]}],
+    ['signature', token(valid, other.privateKey), {keys:[jwk]}],
+    ['time', token({...valid, exp:now}), {keys:[jwk]}],
+    ['claims', token({...valid, sub:secret}), {keys:[jwk]}],
+  ];
+  for (const [category, jwt, jwks] of cases) {
+    const logs = [];
+    const transport = async url => new Response(JSON.stringify(
+      String(url).includes('/.well-known/jwks') ? jwks : {value:jwt}), {status:200});
+    assert.equal(await runAndReport(requestEnv, transport, {log:x=>logs.push(x), error:x=>logs.push(x)}), 1);
+    assert.deepEqual(logs, [`OIDC diagnostic: refused (${category}).`]);
+    assert.ok(!logs.join('').includes(jwt) && !logs.join('').includes(secret));
+  }
+  const logs = [];
+  assert.equal(await runAndReport(requestEnv, async () => {throw new Error(secret);},
+    {log:x=>logs.push(x), error:x=>logs.push(x)}), 1);
+  assert.deepEqual(logs, ['OIDC diagnostic: refused (request).']);
+  const contextLogs = [];
+  assert.equal(await runAndReport({...requestEnv, GITHUB_REPOSITORY:secret}, async () => {},
+    {log:x=>contextLogs.push(x), error:x=>contextLogs.push(x)}), 1);
+  assert.deepEqual(contextLogs, ['OIDC diagnostic: refused (context).']);
+});
 test('requires the exact ID-bearing subject independently of other claims', () => {
   assert.doesNotThrow(() => verify(token(claims), {keys:[jwk]}, env, repo, 1000));
   for (const sub of [
