@@ -30,13 +30,20 @@ def validate_target(raw):
 def validate_kernel_url(url):
     try:
         parsed = urlsplit(url)
-        if (parsed.scheme != "https" or parsed.netloc != "kojipkgs.fedoraproject.org"
-                or parsed.query or parsed.fragment or parsed.port is not None
-                or not re.fullmatch(
-                    r"/packages/kernel/(?:[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*/)+"
-                    r"[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*\.rpm", parsed.path,
-                    re.ASCII)
-                or any(part in (".", "..") for part in parsed.path.split("/"))):
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "kojipkgs.fedoraproject.org"
+            or parsed.query
+            or parsed.fragment
+            or parsed.port is not None
+            or not re.fullmatch(
+                r"/packages/kernel/(?:[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*/)+"
+                r"[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*\.rpm",
+                parsed.path,
+                re.ASCII,
+            )
+            or any(part in (".", "..") for part in parsed.path.split("/"))
+        ):
             raise ValueError
     except ValueError:
         raise ValueError("invalid kernel-devel URL") from None
@@ -49,7 +56,10 @@ def validate_pins(raw):
 
 def producer(env):
     workflow = ".github/workflows/nvidia-open-handoff.yml"
-    if env["GITHUB_WORKFLOW_REF"] != f"luminusOS/hardware-support/{workflow}@refs/heads/main":
+    if (
+        env["GITHUB_WORKFLOW_REF"]
+        != f"luminusOS/system-extensions/{workflow}@refs/heads/main"
+    ):
         raise ValueError("unexpected workflow context")
     result = {
         "repository": env["GITHUB_REPOSITORY"],
@@ -59,6 +69,6 @@ def producer(env):
         "attempt": int(env["GITHUB_RUN_ATTEMPT"]),
     }
     assembler.validate_identity(result, assembler.PRODUCER)
-    if result["repository"] != "luminusOS/hardware-support":
+    if result["repository"] != "luminusOS/system-extensions":
         raise ValueError("unexpected repository")
     return result

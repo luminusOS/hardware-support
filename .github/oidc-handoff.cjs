@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 
 const ISSUER = 'https://token.actions.githubusercontent.com';
 const AUDIENCE = 'luminusos-handoff-diagnostic';
-const CURRENT_REPOSITORY = 'luminusOS/hardware-support';
+const CURRENT_REPOSITORY = 'luminusOS/system-extensions';
 const REPOSITORY_ID = '1474434141';
 const REF = 'refs/heads/main';
 const WORKFLOW = '.github/workflows/nvidia-open-handoff.yml';
@@ -62,7 +62,7 @@ function verify(token, jwks, env, repository, now = Math.floor(Date.now() / 1000
     throw new DiagnosticError('time');
   const expected = {
     iss: ISSUER, aud: AUDIENCE, repository_id: REPOSITORY_ID, repository,
-    sub: 'repo:luminusOS@61036387/hardware-support@1474434141:ref:refs/heads/main', ref: REF,
+    sub: 'repo:luminusOS@61036387/system-extensions@1474434141:ref:refs/heads/main', ref: REF,
     workflow_ref: `${repository}/${WORKFLOW}@${REF}`, event_name: 'workflow_dispatch',
     run_id: env.GITHUB_RUN_ID, run_attempt: env.GITHUB_RUN_ATTEMPT, sha: env.GITHUB_SHA,
   };

@@ -10,9 +10,9 @@ const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const other = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = pair.publicKey.export({ format: 'jwk' });
 Object.assign(jwk, { kid: 'key', alg: 'RS256', use: 'sig' });
-const repo = 'luminusOS/hardware-support';
+const repo = 'luminusOS/system-extensions';
 const env = { GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: '1474434141', GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'a'.repeat(40) };
-const claims = { iss: 'https://token.actions.githubusercontent.com', aud: 'luminusos-handoff-diagnostic', iat: 1000, exp: 1100, nbf: 900, repository_id: '1474434141', repository: repo, sub: 'repo:luminusOS@61036387/hardware-support@1474434141:ref:refs/heads/main', ref: 'refs/heads/main', workflow_ref: `${repo}/.github/workflows/nvidia-open-handoff.yml@refs/heads/main`, event_name: 'workflow_dispatch', run_id: '123', run_attempt: '2', sha: env.GITHUB_SHA };
+const claims = { iss: 'https://token.actions.githubusercontent.com', aud: 'luminusos-handoff-diagnostic', iat: 1000, exp: 1100, nbf: 900, repository_id: '1474434141', repository: repo, sub: 'repo:luminusOS@61036387/system-extensions@1474434141:ref:refs/heads/main', ref: 'refs/heads/main', workflow_ref: `${repo}/.github/workflows/nvidia-open-handoff.yml@refs/heads/main`, event_name: 'workflow_dispatch', run_id: '123', run_attempt: '2', sha: env.GITHUB_SHA };
 function token(payload, key = pair.privateKey, header = { alg: 'RS256', kid: 'key', typ: 'JWT' }) {
   const enc = x => Buffer.from(JSON.stringify(x)).toString('base64url');
   const input = `${enc(header)}.${enc(payload)}`;
@@ -35,6 +35,11 @@ test('key rotation accepts only unique trusted key', () => {
 });
 test('rejects any other repository identity', () => {
   assert.throws(() => verify(token(claims), { keys:[jwk] }, env, 'example/other', 1000));
+  const old = 'luminusOS/hardware-support';
+  assert.throws(() => verify(token(claims), {keys:[jwk]}, env, old, 1000));
+  assert.throws(() => verify(token({...claims, repository:old}), {keys:[jwk]}, env, repo, 1000));
+  assert.throws(() => verify(token({...claims, workflow_ref:`${old}/.github/workflows/nvidia-open-handoff.yml@refs/heads/main`}), {keys:[jwk]}, env, repo, 1000));
+  assert.throws(() => verify(token({...claims, sub:'repo:luminusOS@61036387/hardware-support@1474434141:ref:refs/heads/main'}), {keys:[jwk]}, env, repo, 1000));
 });
 test('accepts canonical x5t metadata without using it for key selection', () => {
   const header = {alg:'RS256', kid:'key', typ:'JWT', x5t:'AQ'};
@@ -79,9 +84,9 @@ test('reports fixed failure categories without exposing untrusted data', async (
 test('requires the exact ID-bearing subject independently of other claims', () => {
   assert.doesNotThrow(() => verify(token(claims), {keys:[jwk]}, env, repo, 1000));
   for (const sub of [
-    'repo:luminusOS/hardware-support:ref:refs/heads/main',
-    'repo:luminusOS@61036388/hardware-support@1474434141:ref:refs/heads/main',
-    'repo:luminusOS@61036387/hardware-support@1474434142:ref:refs/heads/main',
+    'repo:luminusOS/system-extensions:ref:refs/heads/main',
+    'repo:luminusOS@61036388/system-extensions@1474434141:ref:refs/heads/main',
+    'repo:luminusOS@61036387/system-extensions@1474434142:ref:refs/heads/main',
   ]) assert.throws(() => verify(token({...claims, sub}), {keys:[jwk]}, env, repo, 1000));
 });
 test('rejects critical or remote-key JOSE extensions and weak RSA keys', () => {

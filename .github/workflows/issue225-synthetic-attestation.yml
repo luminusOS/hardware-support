@@ -7,7 +7,7 @@ permissions: {}
 
 jobs:
   synthetic:
-    if: github.repository == 'luminusOS/hardware-support' && github.repository_id == '1474434141' && github.ref == 'refs/heads/main'
+    if: github.repository == 'luminusOS/system-extensions' && github.repository_id == '1474434141' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -40,8 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           gh attestation verify "$RUNNER_TEMP/issue225-synthetic/declaration.json" \
-            --bundle "$BUNDLE" --repo luminusOS/hardware-support \
-            --signer-workflow luminusOS/hardware-support/.github/workflows/issue225-synthetic-attestation.yml \
+            --bundle "$BUNDLE" --repo luminusOS/system-extensions \
+            --signer-workflow luminusOS/system-extensions/.github/workflows/issue225-synthetic-attestation.yml \
             --signer-digest "$GITHUB_SHA" --source-digest "$GITHUB_SHA" \
             --source-ref refs/heads/main --deny-self-hosted-runners --format json \
             > "$RUNNER_TEMP/issue225-synthetic/verification.json"
@@ -58,9 +58,9 @@ jobs:
           verified = results[0]["verificationResult"]
           certificate = verified["signature"]["certificate"]
           statement = verified["statement"]
-          invocation = "https://github.com/luminusOS/hardware-support/actions/runs/{}/attempts/{}".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+          invocation = "https://github.com/luminusOS/system-extensions/actions/runs/{}/attempts/{}".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
           expected_subject = [{"name": "declaration.json", "digest": {"sha256": hashlib.sha256((root / "declaration.json").read_bytes()).hexdigest()}}]
-          if certificate["issuer"] != "https://token.actions.githubusercontent.com" or certificate["sourceRepositoryIdentifier"] != "1474434141" or certificate["runInvocationURI"] != invocation or certificate["buildSignerURI"] != "https://github.com/luminusOS/hardware-support/.github/workflows/issue225-synthetic-attestation.yml@refs/heads/main" or statement["_type"] != "https://in-toto.io/Statement/v1" or statement["predicateType"] != "https://slsa.dev/provenance/v1" or statement["subject"] != expected_subject:
+          if certificate["issuer"] != "https://token.actions.githubusercontent.com" or certificate["sourceRepositoryIdentifier"] != "1474434141" or certificate["runInvocationURI"] != invocation or certificate["buildSignerURI"] != "https://github.com/luminusOS/system-extensions/.github/workflows/issue225-synthetic-attestation.yml@refs/heads/main" or statement["_type"] != "https://in-toto.io/Statement/v1" or statement["predicateType"] != "https://slsa.dev/provenance/v1" or statement["subject"] != expected_subject:
               raise SystemExit("attestation identity mismatch")
           print("Synthetic declaration attestation and run identity verified")
           '

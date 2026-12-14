@@ -8,7 +8,7 @@ Its checksums detect corruption; they do not authenticate the producer.
    `kernel-devel` identity from the frozen candidate. A moving tag, the
    runner's active kernel, or just the NVIDIA driver version is not a target
    identity.
-2. **Build and record.** `hardware-support` records the exact producer repo,
+2. **Build and record.** `system-extensions` records the exact producer repo,
    commit, workflow/run/attempt, input pins and artifact digests. For NVIDIA,
    build unsigned open modules against the supplied kernel and keep those
    separate from the byte-pinned userspace and GA10x blobs. Include the

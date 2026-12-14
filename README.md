@@ -1,7 +1,7 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/luminusOS/images/0029ba9ddebb0a81d4c18be383efcbbd6d9b6f92/editions/workstation/files/system/usr/share/icons/hicolor/scalable/apps/luminusos-logo-icon.svg" alt="" width="80">
 
-# LuminusOS Hardware Support
+# LuminusOS System Extensions
 
 Recipes and validation for optional Workstation hardware extensions.
 
@@ -20,8 +20,8 @@ On Linux, install Git, Bash, Python 3, GNU coreutils, and
 checks:
 
 ```sh
-git clone https://github.com/luminusOS/hardware-support.git
-cd hardware-support
+git clone https://github.com/luminusOS/system-extensions.git
+cd system-extensions
 just check
 just test
 ```
@@ -44,7 +44,7 @@ manifest before supplying your own inputs.
 
 ## Build and release responsibilities
 
-`hardware-support` defines the recipes and produces candidates.
+`system-extensions` defines the recipes and produces candidates.
 [`images`](https://github.com/luminusOS/images) owns the Workstation image,
 verifies candidates against the target deployment, and handles signing,
 boot integration, and publication. See the
