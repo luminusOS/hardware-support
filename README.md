@@ -3,15 +3,16 @@
 
 # LuminusOS System Extensions
 
-Recipes and validation for optional Workstation hardware extensions.
+Recipes and validation for optional Workstation extensions.
 
 [Browse recipes](extensions/) · [Run the checks](#run-the-checks) · [Candidate handoff](docs/candidate-handoff.md)
 
 </div>
 
-Use this repository to develop and test optional hardware support for
-LuminusOS Workstation. The recipes let you prepare drivers and firmware
-without rebuilding the base image or installing them on your host.
+Use this repository to build optional extensions for LuminusOS Workstation
+without rebuilding the base image. The [NVIDIA recipe](extensions/nvidia-open/)
+prepares drivers and firmware. The experimental [snapd recipe](extensions/snapd/)
+builds a userspace extension for Fedora 45.
 
 ## Run the checks
 
@@ -28,7 +29,10 @@ just test
 
 `just check` checks the shell scripts for syntax errors. `just test` runs the
 recipe tests. Neither requires vendor downloads, root access, or a matching
-device.
+device. Run `just test-snapd` for the snapd suite alone. Install
+`squashfs-tools` and use a host with SELinux and `matchpathcon` to include
+the image and policy checks. The [offline VM test](tests/snapd/) runs
+separately and requires KVM.
 
 ## Build a candidate
 
