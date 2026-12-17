@@ -1,0 +1,90 @@
+name: Testing feature handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      feature_id:
+        description: Approved recipe ID
+        type: string
+        required: true
+      target_json:
+        description: Canonical Workstation target JSON from images
+        type: string
+        required: true
+      dry_run:
+        description: Build and check locally without attestation or private upload
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  preview:
+    if: github.repository == 'luminusOS/system-extensions' && github.repository_id == '1474434141' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.dry_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &build
+        name: Build the candidate offline and prepare a private declaration
+        id: build
+        env:
+          FEATURE_ID: ${{ inputs.feature_id }}
+          TARGET_JSON: ${{ inputs.target_json }}
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+        run: python3 -I -B scripts/feature-handoff.py build
+      - &cleanup
+        name: Remove private candidate files
+        if: always()
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+        run: python3 -I -B scripts/feature-handoff.py cleanup
+
+  handoff:
+    if: github.repository == 'luminusOS/system-extensions' && github.repository_id == '1474434141' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.dry_run == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - *checkout
+      - *build
+      - name: Attest the declaration digest
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: declaration.json
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: false
+          show-summary: false
+      - name: Verify the attestation before transfer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          gh attestation verify "$RUNNER_TEMP/feature-handoff/declaration.json" \
+            --bundle "$BUNDLE" --repo luminusOS/system-extensions \
+            --signer-workflow luminusOS/system-extensions/.github/workflows/feature-handoff.yml \
+            --source-ref refs/heads/main --deny-self-hosted-runners \
+            --signer-digest "$GITHUB_SHA" --source-digest "$GITHUB_SHA" --format json > /dev/null
+      - name: Transfer the envelope to the private relay
+        env:
+          FEATURE_ID: ${{ inputs.feature_id }}
+          TARGET_JSON: ${{ inputs.target_json }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DECLARATION_DIGEST: ${{ steps.build.outputs.digest }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          FEATURE_RELAY_URL: ${{ vars.FEATURE_RELAY_URL }}
+          FEATURE_RELAY_AUDIENCE: ${{ vars.FEATURE_RELAY_AUDIENCE }}
+        run: python3 -I -B scripts/feature-handoff.py upload
+      - *cleanup
