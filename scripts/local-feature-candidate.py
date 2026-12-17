@@ -52,7 +52,7 @@ def open_directory(path):
         raise
 
 
-def create(output, recipe, producer, target, files):
+def validate_recipe(recipe):
     if (type(recipe) is not dict or set(recipe) != {"feature_id", "files"}
             or type(recipe["feature_id"]) is not str
             or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", recipe["feature_id"]) is None
@@ -60,8 +60,13 @@ def create(output, recipe, producer, target, files):
             or any(type(name) is not str or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}", name) is None
                    or name == "candidate.json" for name in recipe["files"])
             or len(set(recipe["files"])) != len(recipe["files"])
-            or recipe["files"] != tuple(sorted(recipe["files"]))
-            or type(files) is not dict or set(files) != set(recipe["files"])):
+            or recipe["files"] != tuple(sorted(recipe["files"]))):
+        raise ValueError("invalid recipe or files")
+
+
+def create(output, recipe, producer, target, files):
+    validate_recipe(recipe)
+    if type(files) is not dict or set(files) != set(recipe["files"]):
         raise ValueError("invalid recipe or files")
     identity.validate_identity(producer, identity.PRODUCER)
     identity.validate_identity(target, identity.TARGET)
@@ -129,6 +134,26 @@ def read_bounded(path, limit):
         return data
 
 
+def read_recipe(path):
+    recipe = identity.load_identity(read_bounded(path, identity.DOCUMENT_LIMIT).decode("utf-8"))
+    if type(recipe) is not dict or type(recipe.get("files")) is not list:
+        raise ValueError("invalid recipe")
+    recipe["files"] = tuple(recipe["files"])
+    validate_recipe(recipe)
+    return recipe
+
+
+def read_payloads(recipe, paths):
+    if set(paths) != set(recipe["files"]):
+        raise ValueError("payloads do not match recipe")
+    files = {}
+    total = 0
+    for name, path in paths.items():
+        files[name] = read_bounded(path, min(FILE_LIMIT, TOTAL_LIMIT - total))
+        total += len(files[name])
+    return files
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--recipe", required=True)
@@ -138,23 +163,14 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     try:
-        recipe = identity.load_identity(read_bounded(args.recipe, identity.DOCUMENT_LIMIT).decode("utf-8"))
-        if type(recipe) is not dict or type(recipe.get("files")) is not list:
-            raise ValueError("invalid recipe")
-        recipe["files"] = tuple(recipe["files"])
+        recipe = read_recipe(args.recipe)
         paths = {}
         for entry in args.payload:
             name, separator, path = entry.partition("=")
             if not separator or not name or not path or name in paths:
                 raise ValueError("invalid payload arguments")
             paths[name] = path
-        if set(paths) != set(recipe["files"]):
-            raise ValueError("payloads do not match recipe")
-        files = {}
-        total = 0
-        for name, path in paths.items():
-            files[name] = read_bounded(path, min(FILE_LIMIT, TOTAL_LIMIT - total))
-            total += len(files[name])
+        files = read_payloads(recipe, paths)
         create(args.output, recipe, identity.load_identity(args.producer),
                identity.load_identity(args.target), files)
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):

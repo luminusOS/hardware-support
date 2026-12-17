@@ -28,6 +28,49 @@ Its checksums detect corruption; they do not authenticate the producer.
 The MacBook Bluetooth recipe is future work. It can use this provenance and
 admission boundary without adopting the NVIDIA early-boot archive.
 
+## Testing features
+
+The [feature handoff](../.github/workflows/feature-handoff.yml) builds a
+schema 2 candidate for one Workstation target. Start with a manual dispatch
+on `main`. Choose `feature_id=snapd` and paste the exact single-line
+`target.json` from the
+[Workstation target run](https://github.com/luminusOS/images/blob/main/.github/workflows/nvidia-testing-target.yml)
+into `target_json`. Keep the image and target run IDs and attempts for
+admission. The target includes the linux/amd64 manifest digest, version,
+architecture, kernel and kernel-devel SHA-256.
+
+Leave `dry_run` enabled to exercise the recipe and candidate packer with
+read-only permissions. Both jobs discard their private files after the
+run. The dry run needs no relay configuration and produces no attestation.
+
+For a private handoff, configure the repository variables
+`FEATURE_RELAY_URL` and `FEATURE_RELAY_AUDIENCE` for a dedicated
+[relay deployment](https://github.com/luminusOS/images/tree/main/services/hardware-relay#object-layout).
+Use its HTTPS origin and matching OIDC audience. Restrict the relay to
+`luminusOS/system-extensions` (ID `1474434141`), `workflow_dispatch`,
+`refs/heads/main` and `.github/workflows/feature-handoff.yml`. Keep the
+NVIDIA relay configuration separate. This repository needs no R2 credentials.
+
+Dispatch again with `dry_run=false`. The workflow attests the SHA-256 of
+a private declaration that binds a random nonce, the feature, producer
+attempt, target, archive size and digest. Only the salted declaration
+digest is submitted for attestation. The workflow verifies the bundle
+before sending a USTAR envelope containing `declaration.json`,
+`bundle.json` and `candidate.tar` to the relay. The private prefix is
+`private-envelopes/v1/1474434141/<run_id>/<attempt>/`. The receipt commits
+the outer envelope. Retain the successful run ID, attempt and commit for
+[review in images](https://github.com/luminusOS/images/blob/main/docs/nvidia-testing-publication.md#preview-an-approved-admission).
+Each retry needs its own attempt. A successful upload grants no release
+approval.
+
+To add a recipe, register its directory in `RECIPES` in
+[`scripts/feature-handoff.py`](../scripts/feature-handoff.py). The
+directory supplies `recipe.json` and a `Containerfile` built from the
+repository root. Its entrypoint receives the canonical target JSON as
+one argument. The offline, non-root build must write exactly the files
+listed in the recipe under `/output/payload`. Register the same filenames
+and workflow identity in the consumer policy before requesting admission.
+
 ## Hosted NVIDIA recipe verification
 
 For local integration, `build-modules.sh` also accepts a frozen Workstation

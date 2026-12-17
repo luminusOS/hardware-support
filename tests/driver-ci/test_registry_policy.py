@@ -14,6 +14,7 @@ IMAGE = (
     "9a25fbd290b867469a9da1ba235b81a41fdde57e007532efb25c34ccde0442ed"
 )
 IMAGE_FILES = (
+    "extensions/snapd/Containerfile",
     "extensions/nvidia-open/bin/ci-verify-recipes.sh",
     "extensions/nvidia-open/bin/hosted-handoff-run.py",
     "tests/driver-ci/nvidia-prerequisites.sh",

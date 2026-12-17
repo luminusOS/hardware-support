@@ -22,7 +22,10 @@ class UploadError(Exception):
     pass
 
 
-def valid_keys(archive_key, receipt_key):
+def valid_keys(archive_key, receipt_key, expected_prefix=None):
+    if expected_prefix is not None:
+        return (archive_key == f"{expected_prefix}/candidate.tar"
+                and receipt_key == f"{expected_prefix}/receipt.json")
     prefix = r"(candidates/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/)"
     if not isinstance(archive_key, str) or not isinstance(receipt_key, str):
         return False
@@ -109,7 +112,7 @@ class GithubTokenProvider:
 
 
 def upload(path, relay_url, token_provider, *, allow_local_http=False,
-           part_size=DEFAULT_PART, max_single_put_bytes=DEFAULT_PART):
+           part_size=DEFAULT_PART, max_single_put_bytes=DEFAULT_PART, expected_prefix=None):
     origin = parse_url(relay_url, allow_local_http)
     if not (MIN_PART <= part_size <= MAX_PART and 1 <= max_single_put_bytes <= MAX_PART):
         raise UploadError("Invalid upload limits")
@@ -202,7 +205,7 @@ def upload(path, relay_url, token_provider, *, allow_local_http=False,
                 raise UploadError("Archive changed during upload")
             result = send("POST", route + "/complete", b"", {}, {201})
         if (result.get("archive_sha256") != archive_hash or result.get("archive_size") != size
-                or not valid_keys(result.get("archive_key"), result.get("receipt_key"))):
+                or not valid_keys(result.get("archive_key"), result.get("receipt_key"), expected_prefix)):
             raise UploadError("Invalid archive response")
         unchanged()
         return result

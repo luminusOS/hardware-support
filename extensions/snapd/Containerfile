@@ -1,0 +1,11 @@
+FROM registry.fedoraproject.org/fedora@sha256:9a25fbd290b867469a9da1ba235b81a41fdde57e007532efb25c34ccde0442ed
+RUN dnf -y --repo=fedora --setopt=install_weak_deps=False install \
+        python3 rpm squashfs-tools libselinux-utils policycoreutils selinux-policy-targeted && \
+    mkdir /inputs && \
+    dnf --repo=fedora download --destdir=/inputs \
+        snap-confine-2.77.1-0.fc45.x86_64 snapd-2.77.1-0.fc45.x86_64 snapd-selinux-2.77.1-0.fc45.noarch && \
+    dnf clean all
+WORKDIR /recipe
+COPY extensions/snapd/producer.py extensions/snapd/image.py extensions/snapd/release.py tests/snapd/collector/measure.py extensions/snapd/hosted.py ./
+RUN python3 -I -B hosted.py prepare && semodule -n -X 200 -i /recipe/snappy.pp.bz2
+ENTRYPOINT ["python3", "-I", "-B", "/recipe/hosted.py", "build"]

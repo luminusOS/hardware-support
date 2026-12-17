@@ -66,6 +66,21 @@ SquashFS with fixed timestamps and checks the finished image against the
 expected contents, modes and extended attributes. Omitting the label map
 is useful for synthetic build tests. Such an image lacks SELinux labels.
 
+## Hosted testing candidate
+
+Use the [feature handoff](../../docs/candidate-handoff.md#testing-features)
+with `feature_id=snapd`. The build image uses the pinned Fedora 45 base
+and the release repository. It checks the key and three RPM digests,
+authenticates the policy RPM and compiles its module into the container's
+policy store without loading it into the kernel.
+
+The offline recipe sets `SYSEXT_LEVEL` to the requested Workstation
+version. It predicts the file labels, checks them against the compiled
+policy with `setfiles` and verifies the two executable types before
+building the image. This check covers the Fedora 45 policy used for the
+build. Test activation and withdrawal on the target Workstation before
+distributing a candidate. The hosted job never installs snapd on a host.
+
 ## Local candidate
 
 The [candidate recipe](recipe.json) names the image, the RPM inventory
